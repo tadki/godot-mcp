@@ -117,6 +117,23 @@ else
     ok "C3 single-root: B not scanned (existing single-root behavior kept)"
 fi
 
+# §SPEC-009 kill matrix (Harti hardener): multi-root convergence must also hold
+# through the --root=<path> parser branch. A scalar regression confined to that
+# branch (ROOTS+= → ROOTS=) keeps only the LAST --root= root and A3's stale
+# lease goes unreported. The A3/B3 leases are still on disk — every earlier C3
+# pass was --dry-run, which reports without releasing.
+see1672_run_reaper "$SEE1672_BASE/c3-eqform.out" "--root=$A3" "--root=$B3" --dry-run
+if grep -F "$A3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-eqform.out" | grep -q "STALE"; then
+    ok "C3 eq-form: stale lease under A reported (--root= accumulates)"
+else
+    bad "C3 eq-form: stale lease under A NOT reported (--root= branch regressed to scalar?)"
+fi
+if grep -F "$B3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-eqform.out" | grep -q "STALE"; then
+    ok "C3 eq-form: stale lease under B reported"
+else
+    bad "C3 eq-form: stale lease under B NOT reported"
+fi
+
 # ---------------------------------------------------------------- C4 (bonus
 # guard, same contract): a residue listener WITHOUT the lease flag is never a
 # residue target, and an owner-claimed port is skipped even when the lease
