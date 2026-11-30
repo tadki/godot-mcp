@@ -50,19 +50,15 @@ see1672_stub_editor "$X1" "$P1"
 
 see1672_run_reaper "$SEE1672_BASE/c1-live.out" --root "$A1"
 see1672_assert_no_kill "$X1" "C1 LIVE"
-if see1672_audit_grep '(r) => r.pid === '"$X1" | grep -q "MATCH"; then
-    ko "C1 LIVE: audit file recorded a kill/would-kill for pid=$X1"
-else
-    ok "C1 LIVE: no audit record for pid=$X1"
-fi
+see1672_assert_no_audit "$X1" \
+    "C1 LIVE: audit file recorded a kill/would-kill for pid=$X1" \
+    "C1 LIVE: no audit record for pid=$X1"
 
 see1672_run_reaper "$SEE1672_BASE/c1-dry.out" --root "$A1" --dry-run
 see1672_assert_no_kill "$X1" "C1 dry-run"
-if see1672_audit_grep '(r) => r.pid === '"$X1" | grep -q "MATCH"; then
-    ko "C1 dry-run: audit file recorded a would-kill for pid=$X1"
-else
-    ok "C1 dry-run: no audit record for pid=$X1"
-fi
+see1672_assert_no_audit "$X1" \
+    "C1 dry-run: audit file recorded a would-kill for pid=$X1" \
+    "C1 dry-run: no audit record for pid=$X1"
 
 # ---------------------------------------------------------------- C2
 echo "===== C2: --root A --root B covers both roots, either order ====="
@@ -181,22 +177,18 @@ else
     ko "C5 LIVE: trigger did not fire or lease missing — case proves nothing"
 fi
 see1672_assert_no_kill "$X5" "C5 LIVE"
-if see1672_audit_grep '(r) => r.pid === '"$X5" | grep -q "MATCH"; then
-    ko "C5 LIVE: audit recorded a kill/would-kill for the mid-sweep-protected pid=$X5"
-else
-    ok "C5 LIVE: no audit record for pid=$X5"
-fi
+see1672_assert_no_audit "$X5" \
+    "C5 LIVE: audit recorded a kill/would-kill for the mid-sweep-protected pid=$X5" \
+    "C5 LIVE: no audit record for pid=$X5"
 
 # Same window, dry-run: re-arm the trigger and retract the lease so the
 # snapshot is again empty when the sweep starts.
 rm -f "$SEE1672_STUB_DIR/.trigger-fired" "$B5/.godot/mcp-lease.json"
 see1672_run_reaper "$SEE1672_BASE/c5-dry.out" --root "$A5" --root "$B5" --dry-run
 see1672_assert_no_kill "$X5" "C5 dry-run"
-if see1672_audit_grep '(r) => r.pid === '"$X5" | grep -q "MATCH"; then
-    ko "C5 dry-run: audit recorded an action for pid=$X5"
-else
-    ok "C5 dry-run: no audit record for pid=$X5"
-fi
+see1672_assert_no_audit "$X5" \
+    "C5 dry-run: audit recorded an action for pid=$X5" \
+    "C5 dry-run: no audit record for pid=$X5"
 unset SEE1672_STUB_TRIGGER
 
 echo

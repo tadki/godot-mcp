@@ -117,11 +117,9 @@ see1672_write_lease "$B" 6558 live "Bachi-aaa00009" "$Z"
 see1672_stub_editor "$Z" 6558
 see1672_run_reaper "$SEE1672_BASE/a3.out" --root "$A"   # B outside the scan scope
 see1672_assert_no_kill "$Z" "A3"
-if see1672_audit_grep '(r) => r.pid === '"$Z" | grep -q "MATCH"; then
-    ko "A3: audit file recorded an action for the spared pid=$Z"
-else
-    ok "A3: no audit record for the spared pid=$Z"
-fi
+see1672_assert_no_audit "$Z" \
+    "A3: audit file recorded an action for the spared pid=$Z" \
+    "A3: no audit record for the spared pid=$Z"
 
 # --------------------------------------- A4 (§SPEC-016): no candidates, no disk
 echo "===== A4: dry-run with no candidates leaves a nonexistent GODOT_MCP_HOME nonexistent ====="

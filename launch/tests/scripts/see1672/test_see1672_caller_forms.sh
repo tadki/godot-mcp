@@ -88,11 +88,9 @@ see1672_kill_log | grep -qx "$W1" \
     && ok "F1: control W1 reaped — the caller's reaper pass demonstrably ran" \
     || ko "F1: control W1 NOT reaped — reaper pass did not execute; sparing of V proves nothing"
 see1672_assert_no_kill "$V" "F1"
-if see1672_audit_grep '(r) => r.pid === '"$V" | grep -q "MATCH"; then
-    ko "F1: audit recorded an action for the spared pid=$V"
-else
-    ok "F1: no audit record for the spared pid=$V"
-fi
+see1672_assert_no_audit "$V" \
+    "F1: audit recorded an action for the spared pid=$V" \
+    "F1: no audit record for the spared pid=$V"
 
 # ------------------------------------------------------------ Form 2: evict
 echo "===== Form 2: real evictStaleHolder (spawn.mjs export, holder root A) ====="
@@ -139,11 +137,9 @@ see1672_kill_log | grep -qx "$W2" \
     && ok "F2: control W2 reaped — the evict reaper pass demonstrably ran" \
     || ko "F2: control W2 NOT reaped — reaper pass did not execute; sparing of U proves nothing"
 see1672_assert_no_kill "$U" "F2"
-if see1672_audit_grep '(r) => r.pid === '"$U" | grep -q "MATCH"; then
-    ko "F2: audit recorded an action for the spared pid=$U"
-else
-    ok "F2: no audit record for the spared pid=$U"
-fi
+see1672_assert_no_audit "$U" \
+    "F2: audit recorded an action for the spared pid=$U" \
+    "F2: no audit record for the spared pid=$U"
 
 echo
 echo "===== summary: pass=$PASS fail=$FAIL ====="

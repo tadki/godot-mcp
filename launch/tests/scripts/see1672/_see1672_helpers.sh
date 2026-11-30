@@ -180,6 +180,20 @@ see1672_assert_no_kill() {
     fi
 }
 
+# see1672_assert_no_audit <pid> <fail-msg> <ok-msg> — no audit record may name
+# <pid>. Shared negative-polarity twin of the C4/A5 positive controls, which
+# keep the inline if-form (presence asserts read clearer explicit). Messages
+# are passed verbatim so every harness's ok/FAIL lines stay byte-identical to
+# the pre-helper shape; ok/ko come from the sourcing harness.
+see1672_assert_no_audit() {
+    local pid="$1" failmsg="$2" okmsg="$3"
+    if see1672_audit_grep '(r) => r.pid === '"$pid" | grep -q "MATCH"; then
+        ko "$failmsg"
+    else
+        ok "$okmsg"
+    fi
+}
+
 # see1672_audit_grep <node-expr> — evaluate a JS predicate over every audit
 # record; prints "MATCH" if any record satisfies it. The audit file may not
 # exist (nothing was ever killed/would-killed) — that yields no match.
