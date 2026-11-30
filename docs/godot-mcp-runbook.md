@@ -1,6 +1,6 @@
 # godot-mcp 运维手册（Runbook）
 
-> 适用范围：fork `tadki/godot-mcp` 的 launch 层——磁盘运行时状态机、审计轨迹、锁族与回收链（SEE-1338/1348/1363/1365/1370 批次沉淀）。游戏态工具（`mcp_watch` / `_mcp_state()`）不在本文范围，见 `addons/godot_mcp/docs/runtime-state-guide.md`。
+> 适用范围：fork `tadki/godot-mcp` 的 launch 层——磁盘运行时状态机、审计轨迹、锁族与回收链（SEE-1338/1348/1363/1365/1370/1672 批次沉淀）。游戏态工具（`mcp_watch` / `_mcp_state()`）不在本文范围，见 `addons/godot_mcp/docs/runtime-state-guide.md`。
 > 第一原则：**落盘状态是唯一真源**。任何裁决（接管、复用、冷启动、清扫）都以盘上记录为准；proxy 内存态不构成裁决依据。
 
 ## 1. 文件布局与读写契约
@@ -11,6 +11,7 @@
 |---|---|---|---|
 | 主记录 | `$GODOT_MCP_HOME/godot-editor/<rid>.state` | JSON：schema_version=3、state、port、editor_pid(+started_at/source)、proxy_pid(+started_at)、agent、issue_id、worktree、lease_id、heartbeat_at、spawn_attempts、last_error、warm_at、updated_at | 写 = tmp + fsync + 原子 rename（盘上永远是旧版或新版，绝无半写）；读 = 解析失败 / schema 失配 / 未知状态名一律降级为「NO STATE」（按冷启动处理） |
 | 审计轨迹 | `$GODOT_MCP_HOME/godot-editor/<rid>.events.jsonl` | 追加式 JSONL：`{ts, event, from_state, to_state, detail}` | 审计是增强不是契约——追加失败绝不阻塞主路径 |
+| residue kill 审计 | `$GODOT_MCP_HOME/reap-residue-audit.jsonl` | 追加式 JSONL：`{ts, section, action, pid, port, reason, owner_scan_roots, dry_run}` | 与 events.jsonl 相反——审计是 kill 的前置条件：写不出来就不杀，并以非零码中止 reaper；目录与文件只在写第一条记录时创建；不轮转（§6.1） |
 | held-runtime 逻辑锁 | `$GODOT_MCP_HOME/held-runtime/<rid>/`（`owner` + `since`） | 「谁在管理本 runtime 的编辑器」的互斥锁 | mkdir 原子获取；owner 记录 proxy pid（WSL 侧 node pid） |
 | arbiter 端口锁 | `$GODOT_MCP_HOME/godot-mcp-held/<port>/`（`pid` + `meta`） | per-port 物理锁（端口分配仲裁） | 同上，mkdir 原子 |
 | launcher 启动锁 | `addons/godot_mcp/launch/held/<rid>/pid` | launcher 进程级启动互斥 | 同上 |
@@ -60,6 +61,7 @@
 
 - 追加式 JSONL，审计是增强不是契约（写失败不阻塞主路径）。
 - **事件由 proxy 独家产生**；reaper 不产生任何 `.state` 审计。历史更正：曾存在的唯一 REAP 事件写入点位于 SEE-1370 删除的 `--from-state` executor 块内——legacy 清扫臂从未写过 `.state` 审计。
+- reaper 不写本文件：residue 段的 kill 事实落在独立的 `$GODOT_MCP_HOME/reap-residue-audit.jsonl`，口径与本文件相反（写不出来就不杀），见 §6.1。
 - 典型事件序列：`SPAWN_ISSUED`（COLD→拉起）→ 各 stage 标记 → `EDITOR_GONE`（WARM→COLD，post-warm 死亡裁决）→ `PROXY_EXIT`（干净退出，编辑器保留）/ `STATE_TRANSITION`（如 streak 耗尽 → FAILED_CLEAN）。
 - **弃管 runtime 的诚实终态**：events 以 `EDITOR_GONE` 或 `PROXY_EXIT` 收尾；若 proxy 被 SIGKILL，则没有收尾事件——盘上停留的最后一个状态即真相，按 §2/§3 判据处置。
 
@@ -74,7 +76,7 @@
 要点：
 
 - **owner 写入是 best-effort**（写失败锁仍算持有）；缺 `owner` 的目录 proxy 侧**永不窃取**（读失败即 contention）——因此清扫策略为：缺 owner 时按 `since`（缺省回退目录 mtime）陈旧度裁决，新鲜（阈值内）视为在途获取予以保留，陈旧视为崩溃残留予以收割。阈值以命名常量定义于 reaper 脚本（在途窗为毫秒级，阈值裕度远大于此）。
-- 活锁目录**永不被删**；dry-run 只报告不动盘。
+- 活锁目录**永不被删**；dry-run 只报告不动盘——唯一例外是 residue 段确有候选时追加的 would-kill 审计记录（§6.1）。
 - 手动清扫：`bash addons/godot_mcp/launch/reap-stale-leases.sh --dry-run`（预览）→ 去 `--dry-run` 执行。可用 `KOL_REAP_HELD=0` / `KOL_REAP_REGISTRY=0` 分别关闭 held/registry 两路清扫。
 
 ## 6. reaper 与 CLI 契约
@@ -85,6 +87,39 @@
 - `state-cli.mjs`：bash→`.state` 的 editor_pid 回填桥（`--editor-pid <n>|pending` + `--editor-pid-source wsl|windows|pending`），exit 0/1/2。它刻意旁路状态枚举校验（回填文档可能尚无 state 字段）——**不是操作者显示工具**；查看盘面直接 `cat <rid>.state`。
 - **等待语义**：任何等待一律事件驱动——就绪握手、目标日志行出现、pipe/信号、带上限的 predicate 轮询；禁止裸 `sleep N` 当同步手段。端口就绪探针：`addons/godot_mcp/launch/mcp_ready_probe.py`（exit 0 = ready）。
 
+### 6.1 residue 清扫：`--root`、属主索引与 kill 审计（SEE-1672）
+
+residue 段逐个检查 reaper 跟踪的端口（6550–6609）。端口在监听、监听进程的命令行带 `--kol-mcp-lease` 或 `--kol-mcp-runtime`、且没有活跃租约认领该端口，才判为残留并 kill；该段没有宽限期。`configure-mcp-port.sh`（按 registry 逐 worktree 传 `--root`）与 `launch/proxy/spawn.mjs` 的 `evictStaleHolder`（已知 holder 时传其 worktree 单根）都会自动触发它，两者都是 LIVE 且丢弃 reaper 的 stdout。
+
+**清扫范围 ≠ 属主索引**：
+
+| 范围 | 取值 | 决定什么 |
+|---|---|---|
+| 清扫范围 | 全部 `--root`；不传则 `$HOME/multica_workspaces` | per-lease 段扫哪些根下的 `mcp-lease.json` |
+| 属主索引 | `$HOME/multica_workspaces` ∪ 全部 `--root` | residue 段「这个端口有没有属主」；`--root` 只能扩大它，不能缩小 |
+
+- **`--root` 可重复**：`--root A --root B` 与 `--root=A` 都覆盖全部传入根，与顺序无关。
+- **kill 只认属主索引**：任何根下有 `state=active` 的租约认领该端口就不杀。「清扫范围内没看到租约」不是 kill 授权。
+- **kill 前重新复核**：段首读一次属主索引，只作预筛（已有属主的端口不探测监听）。端口上确有候选进程时，kill / would-kill 之前按属主索引再查一次该端口的租约；清扫途中才发布的活跃租约同样算属主证据，候选放行并在 stdout 记 `RESIDUE-CANDIDATE spared`。
+- **日志可核对**：每轮首行打印 `roots=`（清扫范围）与 `owner_roots=`（属主索引）。
+
+**kill 审计**：`$GODOT_MCP_HOME/reap-residue-audit.jsonl`，每个 kill（LIVE）与 would-kill（`--dry-run`）各一条，先写记录再执行 kill。
+
+| 字段 | 取值 |
+|---|---|
+| `ts` | ISO 8601 UTC 时间戳 |
+| `section` | 固定 `residue` |
+| `action` | `kill` 或 `would-kill` |
+| `pid`、`port` | 被杀进程的 pid 与端口 |
+| `reason` | 固定 `residue_no_active_lease` |
+| `owner_scan_roots` | 判无主时查过的属主索引根集合 |
+| `dry_run` | 是否 `--dry-run` |
+
+- **写不出来就不杀**：审计目录建不出或记录追加失败时，reaper 以非零码中止，该编辑器不被 kill。这与 `events.jsonl`「审计是增强不是契约」相反——两个自动调用方都丢弃 stdout，审计文件是 kill 事实的唯一留痕。
+- **只在确有候选时落盘**：目录与文件在写第一条记录时才创建；`--dry-run` 没有残留候选时不写任何东西。
+- **不轮转**：文件只追加。常驻 reaper 每 5 分钟一 tick，以 dry-run 常驻时每个残留候选每 tick 追加一条 would-kill 记录（单候选每天约 288 条），需要时手工清理。
+- **只覆盖 residue 段**：per-lease 段、headless 与 GUI 孤儿段的 kill 不写此文件。
+
 ## 7. 故障处置速查（症状 → 处置）
 
 | 症状 | 判据 | 处置 |
@@ -93,6 +128,7 @@
 | 报 `editor_busy` | 前任 proxy 在管（AMEND-1：物理活不盲杀） | 等其退出，或核实 proxy_pid 活性后按 reclaim_dead 处置 |
 | `spawn_failed` 连续、streak 耗尽 | 转入 FAILED_CLEAN + backoff（封顶 60s） | 读 `last_error`；手工清场按 §3.4。注：`spawn_failed` 是返回调用方的诊断态（含 bucket/spawnAttempts 等字段，retryable），非落盘状态；盘上序列为拉起中 → FAILED_CLEAN |
 | WARM 但心跳停滞 >10min 且 proxy 已死 | heartbeatFresh 判 stale | reaper（dry-run 预览后正式）或按 §3.2 手工回收 |
+| reaper 非零退出，stderr 是审计目录或审计文件的写入错误 | residue 段有 kill / would-kill 待记录，但审计写不出来（写不出来就不杀，§6.1） | 恢复 `$GODOT_MCP_HOME` 可写后重跑；被搁置的候选由下一次清扫重新判定 |
 | editor_pid 探测返回「未知」 | PowerShell 不可达（如 appendWindowsPath off） | 判活为 null ≠ 死——链路不会因此误杀活编辑器；检查 `GODOT_MCP_HOME` 与 pwsh 解析（resident journal `pwsh=` 行） |
 | 盘上出现不认识的 `state` 值 | 读降级（§1） | 惰性无害，见 §8 操作者契约——不要慌、不要误删 |
 
@@ -110,6 +146,7 @@
 
 - [ ] 看状态：`cat $GODOT_MCP_HOME/godot-editor/<rid>.state`
 - [ ] 看审计：`tail $GODOT_MCP_HOME/godot-editor/<rid>.events.jsonl`
+- [ ] 看 residue kill 审计：`tail $GODOT_MCP_HOME/reap-residue-audit.jsonl`（字段见 §6.1）
 - [ ] 清扫预览：`bash addons/godot_mcp/launch/reap-stale-leases.sh --dry-run`
 - [ ] 停编辑器：`bash addons/godot_mcp/launch/stop-godot-editor.sh --port <port>`
 - [ ] 就绪探针：`python3 addons/godot_mcp/launch/mcp_ready_probe.py --port <port> [--check tcp|ws|ready]`（`--port` 必填；WSL 下编辑器在 Windows 侧监听，默认 127.0.0.1 不通，需 `--host <WSL 网关 IP>` 或 env `GODOT_HOST`）
