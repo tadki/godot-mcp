@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# SEE-1672 owner-index regression for reap-stale-leases.sh's residue pass.
+#
+# Root cause (fingerprint 80827dd41523, second owner-view incident on this
+# kill path): --root was a scalar (last occurrence won) and the residue pass
+# judged "is this port owned" ONLY under that one root. A live editor serving
+# a worktree whose lease sat under a different root looked unowned and was
+# killed; both automatic callers (configure N roots, evict single root) run
+# LIVE and drop stdout, so the kill left no trace.
+#
+# Cases (§SPEC-001/002/003), all in the stub-powershell fake world:
+#   C1 single-root narrowing: --root A, live lease in B (under the default
+#      full root) claims port P with editor X listening → X must survive in
+#      LIVE and in --dry-run, and no audit record may name X.
+#   C2 multi-root order independence: --root A --root B and the reverse, live
+#      leases in both → neither editor killed.
+#   C3 scan scope still converges: --root A --root B --dry-run reports STALE
+#      for stale leases under A and B but not C (outside the passed roots);
+#      single --root A does not scan B (existing single-root behavior kept).
+#
+# Exit 0 = pass, 1 = fail.
+
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=see1672/_see1672_helpers.sh
+source "$HERE/_see1672_helpers.sh"
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "ok   - $*"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL - $*"; }
+ko()  { bad "$*"; }
+
+see1672_setup
+trap 'rm -rf "$SEE1672_BASE"' EXIT
+see1672_install_stub_pwsh
+
+# Port/pid fixtures: real numbers inside the tracked range, but no socket is
+# ever bound — listeners exist only in the stub world.
+P1=6553; P2=6554
+X1=864101; X2=864102
+
+# ---------------------------------------------------------------- C1
+echo "===== C1: single --root A must not kill the editor leased under B ====="
+A1="$SEE1672_WS_ROOT/slotA1/workdir"
+B1="$SEE1672_WS_ROOT/slotB1/workdir"
+mkdir -p "$A1" "$B1"
+# B is a LIVE neighbor runtime: active lease claiming P1, editor pidfile → X1.
+see1672_write_lease "$B1" "$P1" live "Bachi-aaa00001" "$X1"
+see1672_stub_editor "$X1" "$P1"
+
+see1672_run_reaper "$SEE1672_BASE/c1-live.out" --root "$A1"
+see1672_assert_no_kill "$X1" "C1 LIVE"
+if see1672_audit_grep '(r) => r.pid === '"$X1" | grep -q "MATCH"; then
+    ko "C1 LIVE: audit file recorded a kill/would-kill for pid=$X1"
+else
+    ok "C1 LIVE: no audit record for pid=$X1"
+fi
+
+see1672_run_reaper "$SEE1672_BASE/c1-dry.out" --root "$A1" --dry-run
+see1672_assert_no_kill "$X1" "C1 dry-run"
+if see1672_audit_grep '(r) => r.pid === '"$X1" | grep -q "MATCH"; then
+    ko "C1 dry-run: audit file recorded a would-kill for pid=$X1"
+else
+    ok "C1 dry-run: no audit record for pid=$X1"
+fi
+
+# ---------------------------------------------------------------- C2
+echo "===== C2: --root A --root B covers both roots, either order ====="
+A2="$SEE1672_WS_ROOT/slotA2/workdir"
+B2="$SEE1672_WS_ROOT/slotB2/workdir"
+mkdir -p "$A2" "$B2"
+see1672_write_lease "$A2" "$P1" live "Bachi-aaa00002" "$X1"
+see1672_stub_editor "$X1" "$P1"
+see1672_write_lease "$B2" "$P2" live "Archi-bbb00002" "$X2"
+see1672_stub_editor "$X2" "$P2"
+
+see1672_run_reaper "$SEE1672_BASE/c2-ab.out" --root "$A2" --root "$B2"
+see1672_assert_no_kill "$X1" "C2 A-then-B"
+see1672_assert_no_kill "$X2" "C2 A-then-B"
+
+see1672_run_reaper "$SEE1672_BASE/c2-ba.out" --root "$B2" --root "$A2"
+see1672_assert_no_kill "$X1" "C2 B-then-A"
+see1672_assert_no_kill "$X2" "C2 B-then-A"
+
+# ---------------------------------------------------------------- C3
+echo "===== C3: scan scope converges to the passed roots (dry-run) ====="
+A3="$SEE1672_WS_ROOT/slotA3/workdir"
+B3="$SEE1672_WS_ROOT/slotB3/workdir"
+C3="$SEE1672_WS_ROOT/slotC3/workdir"
+mkdir -p "$A3" "$B3" "$C3"
+see1672_write_lease "$A3" 6559 stale "Bachi-aaa00003"
+see1672_write_lease "$B3" 6560 stale "Archi-bbb00003"
+see1672_write_lease "$C3" 6561 stale "Revy-ccc00003"
+
+see1672_run_reaper "$SEE1672_BASE/c3-multi.out" --root "$A3" --root "$B3" --dry-run
+if grep -F "$A3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-multi.out" | grep -q "STALE"; then
+    ok "C3 multi-root: stale lease under A reported"
+else
+    bad "C3 multi-root: stale lease under A NOT reported (last-one-wins regression?)"
+fi
+if grep -F "$B3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-multi.out" | grep -q "STALE"; then
+    ok "C3 multi-root: stale lease under B reported"
+else
+    bad "C3 multi-root: stale lease under B NOT reported"
+fi
+if grep -F "$C3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-multi.out" | grep -q "STALE"; then
+    bad "C3 multi-root: lease under unpassed C was scanned (scope widened)"
+else
+    ok "C3 multi-root: unpassed C not scanned"
+fi
+
+see1672_run_reaper "$SEE1672_BASE/c3-single.out" --root "$A3" --dry-run
+if grep -F "$A3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-single.out" | grep -q "STALE"; then
+    ok "C3 single-root: stale lease under A reported (unchanged behavior)"
+else
+    bad "C3 single-root: stale lease under A NOT reported"
+fi
+if grep -F "$B3/.godot/mcp-lease.json" "$SEE1672_BASE/c3-single.out" | grep -q "STALE"; then
+    bad "C3 single-root: B was scanned on a single --root A (existing behavior changed)"
+else
+    ok "C3 single-root: B not scanned (existing single-root behavior kept)"
+fi
+
+# ---------------------------------------------------------------- C4 (bonus
+# guard, same contract): a residue listener WITHOUT the lease flag is never a
+# residue target, and an owner-claimed port is skipped even when the lease
+# sits outside the scan scope — already covered by C1; here we assert the
+# positive control: with NO lease anywhere, the residue pass DOES fire.
+echo "===== C4: positive control — unowned flagged listener is reaped ====="
+A4="$SEE1672_WS_ROOT/slotA4/workdir"
+B4="$SEE1672_WS_ROOT/slotB4/workdir"
+mkdir -p "$A4" "$B4"
+X4=864104
+see1672_stub_editor "$X4" 6555
+see1672_run_reaper "$SEE1672_BASE/c4.out" --root "$A4"
+see1672_kill_log | grep -qx "$X4" \
+    && ok "C4: unowned flagged listener killed (residue pass still fires)" \
+    || bad "C4: residue pass did not fire on a genuinely unowned port"
+if see1672_audit_grep '(r) => r.pid === '"$X4" | grep -q "MATCH"; then
+    ok "C4: kill recorded in the audit file"
+else
+    bad "C4: kill missing from the audit file"
+fi
+
+echo
+echo "===== summary: pass=$PASS fail=$FAIL ====="
+if (( FAIL > 0 )); then
+    for out in "$SEE1672_BASE"/c*.out; do
+        echo "--- $out ---"; cat "$out"
+    done
+    exit 1
+fi
+exit 0

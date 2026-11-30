@@ -34,7 +34,9 @@
 #
 # Usage:
 #   reap-stale-leases.sh                          # scan $HOME/multica_workspaces
-#   reap-stale-leases.sh --root <workspace-root>  # scan a specific root
+#   reap-stale-leases.sh --root <root> [--root <root> ...]
+#                                                 # scan specific roots (--root
+#                                                 # is repeatable, SEE-1672)
 #   reap-stale-leases.sh --dry-run                # report only, no writes/kills
 #   reap-stale-leases.sh -h|--help
 #
@@ -75,7 +77,10 @@ Scan for stale mcp-lease.json sidecars (state=active but owner gone, or corrupt)
 and release them + kill their orphaned editor. Safe to run at every cold start.
 
 Arguments:
-  --root <path>     Workspace root to scan (default: $HOME/multica_workspaces).
+  --root <path>     Workspace root to scan. Repeatable: every occurrence is
+                    scanned (SEE-1240 D1 passes one --root per registry
+                    worktree; SEE-1672: repeated roots must not degrade to
+                    last-one-wins). Default when omitted: $HOME/multica_workspaces.
   --dry-run         Report what would be reaped without writing/killing.
   -h, --help        Show this help.
 
@@ -88,20 +93,52 @@ Also sweeps dead held-lock dirs: per-runtime launcher locks under
 .dev/godot-mcp/launch/held/<runtime_id>/ and per-port arbiter grants under
 $GODOT_MCP_HOME/godot-mcp-held/<port>/ (same arbiter liveness standard; live dirs
 are never removed). Disable with KOL_REAP_HELD=0.
+
+Residue-pass audit (SEE-1672): every kill (LIVE) and would-kill (--dry-run) in
+the residue pass appends one JSONL record (pid, port, verdict, owner-scan root
+set, timestamp) to $GODOT_MCP_HOME/reap-residue-audit.jsonl.
 EOF
 }
 
-ROOT="${HOME}/multica_workspaces"
+# SEE-1672 (contract 2): --root is REPEATABLE. SEE-1240 D1's configure passes
+# one --root per registry worktree; the old scalar ROOT silently kept only the
+# LAST one, so a narrowed owner view let the residue pass kill live editors
+# whose leases lived under a different passed root (fingerprint 80827dd41523).
+ROOTS=()
 DRY_RUN=0
 while (( $# > 0 )); do
     case "$1" in
         -h|--help) print_usage; exit 0 ;;
-        --root) (( $# >= 2 )) || { echo "--root requires a value" >&2; exit 2; }; ROOT="$2"; shift 2 ;;
-        --root=*) ROOT="${1#--root=}"; shift ;;
+        --root)
+            (( $# >= 2 )) || { echo "--root requires a value" >&2; exit 2; }
+            [[ -n "$2" ]] || { echo "--root requires a non-empty value" >&2; exit 2; }
+            ROOTS+=("$2"); shift 2 ;;
+        --root=*)
+            [[ -n "${1#--root=}" ]] || { echo "--root requires a non-empty value" >&2; exit 2; }
+            ROOTS+=("${1#--root=}"); shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
 done
+
+# Scan scope (contract 2): the per-lease cleanup pass walks exactly the passed
+# --root values, or the default full root when none were passed. Single-root
+# behavior is byte-for-byte the pre-SEE-1672 shape.
+DEFAULT_FULL_ROOT="${HOME}/multica_workspaces"
+if (( ${#ROOTS[@]} == 0 )); then
+    ROOTS=("$DEFAULT_FULL_ROOT")
+fi
+# Dedup so a repeated root is not scanned twice (double-counted counters).
+_dedup_paths() { printf '%s\n' "$@" | sort -u; }
+mapfile -t ROOTS < <(_dedup_paths "${ROOTS[@]}")
+
+# Owner index (contract 1): the lease set consulted as kill authorization is
+# the DEFAULT FULL ROOT union every passed --root. --root can only WIDEN this
+# view, never narrow it — "not visible in the scan scope" is not owner
+# evidence. This kill path has now failed twice on an incomplete owner view
+# (2026-08: probe outage made every port look unowned; this defect: --root
+# truncation made out-of-root leases invisible).
+mapfile -t OWNER_ROOTS < <(_dedup_paths "$DEFAULT_FULL_ROOT" "${ROOTS[@]}")
 
 # node is required to validate JSON + read fields (matches mcp-sidecar.lib.sh).
 command -v node >/dev/null 2>&1 || { echo "[reap-stale-leases] node not found; cannot validate sidecars; aborting (no-op)." >&2; exit 0; }
@@ -127,7 +164,10 @@ fi
 # Archi runbook §5.5 anchor: print pwsh resolution state on every invocation so
 # owners can grep the resident-reaper journal for `pwsh=` to detect path-blindness
 # (`journalctl --user -u godot-mcp-reaper.service | grep 'pwsh='`).
-echo "[reap-stale-leases] root=${ROOT} dry_run=${DRY_RUN} pwsh=${HAVE_PWSH} path=${POWERSHELL:-none}"
+# SEE-1672: both scopes are printed — `roots=` (per-lease scan scope) and
+# `owner_roots=` (kill-authorization owner index) — so a journal line alone can
+# show whether a residue kill was judged against the complete view.
+echo "[reap-stale-leases] roots=${ROOTS[*]} owner_roots=${OWNER_ROOTS[*]} dry_run=${DRY_RUN} pwsh=${HAVE_PWSH} path=${POWERSHELL:-none}"
 
 # D5 (Revy P4, CRITICAL — Archi wrapper 方案, Atlas 裁定): WSL interop 的
 # powershell.exe 会继承并消费调用 shell 的 stdin。per-lease while-read 循环
@@ -517,7 +557,7 @@ while IFS= read -r lease; do
         rm -f "${MULTICA_DIR}/godot-editor/${runtime_id}.pid" "${MULTICA_DIR}/godot-editor/${runtime_id}.worktree" 2>/dev/null || true
     fi
     REAPED=$((REAPED+1))
-done < <(find "$ROOT" -name 'mcp-lease.json' -type f 2>/dev/null || true)
+done < <(find "${ROOTS[@]}" -name 'mcp-lease.json' -type f 2>/dev/null || true)
 
 # SEE-1134 residue-editor sweep: an editor can be alive on a tracked port
 # while NO lease sidecar mentions that port at all. Causes: the agent crashed
@@ -559,31 +599,54 @@ done
 # pass).
 TRACKED_PORTS=($(printf '%s\n' "${TRACKED_PORTS[@]}" | sort -u))
 
-# Has-lease-claim: any active mcp-lease.json anywhere under ROOT mentioning the
-# given port. Empty means no agent currently owns it.
+# Owner index build (SEE-1672 contract 1): read EVERY active lease under
+# OWNER_ROOTS once and record the ports they claim. The residue pass judges
+# "does anyone own this port" against THIS map — the complete default-root ∪
+# --root view — never against the narrowed scan scope. An active lease under
+# ANY root is owner evidence; the residue kill must not fire while it exists.
+# Built after the per-lease loop so a lease that loop just released is no
+# longer counted (same freshness the old per-port re-find had).
+#
+# One find + one node read for the whole index: re-finding per tracked port
+# (the old shape) over the widened index would pay the full-tree cost once per
+# port (~60×), exactly the cost SEE-1240 D1 removed from configure.
+#
+# NOTE: no bare `return` inside the -e body — a top-level return is a
+# SyntaxError on node 25, which silently failed every probe (stderr was
+# swallowed by 2>/dev/null) and made every port look unclaimed → the residue
+# pass killed ACTIVE-lease editors (2026-08 incident, flag+if pattern kept).
+# An unreadable/corrupt sidecar here is NOT owner evidence; the per-lease loop
+# above is where corruption is quarantined (D1/SEE-1338 accounting).
+declare -A PORT_HAS_ACTIVE_LEASE=()
+set +e
+_owner_ports="$( (find "${OWNER_ROOTS[@]}" -name 'mcp-lease.json' -type f 2>/dev/null || true) | node -e '
+    const fs = require("fs");
+    const rl = require("readline").createInterface({ input: process.stdin });
+    const ports = [];
+    rl.on("line", (leasePath) => {
+        if (!leasePath) return;
+        try {
+            const o = JSON.parse(fs.readFileSync(leasePath, "utf8"));
+            if (String(o.state || "") === "active" && o.port !== null && o.port !== undefined) {
+                ports.push(String(o.port));
+            }
+        } catch (_) {}
+    });
+    rl.on("close", () => {
+        if (ports.length) process.stdout.write(ports.join("\n") + "\n");
+    });
+')"
+set -e
+while IFS= read -r _op; do
+    [[ -n "$_op" ]] && PORT_HAS_ACTIVE_LEASE["$_op"]=1
+done <<< "${_owner_ports:-}"
+
+# Has-lease-claim: does any active mcp-lease.json anywhere under the OWNER
+# INDEX (default full root ∪ all --root, SEE-1672 contract 1) claim this port?
+# Empty map entry means no agent currently owns it — the only "unowned" verdict
+# the residue pass may act on.
 port_has_active_lease() {
-    local port="$1"
-    while IFS= read -r lease; do
-        [[ -n "$lease" ]] || continue
-        set +e
-        local f
-        # NOTE: no bare `return` inside the -e body — top-level return is a
-        # SyntaxError on node 25, which silently failed every probe (stderr was
-        # swallowed by 2>/dev/null) and made every port look unclaimed → the
-        # residue pass killed ACTIVE-lease editors. Use a flag + if instead.
-        f="$(node -e '
-            const fs = require("fs");
-            let hit = false;
-            try {
-                const o = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-                hit = String(o.port||"") === process.argv[2] && String(o.state||"") === "active";
-            } catch (_) {}
-            if (hit) process.stdout.write("active");
-        ' "$lease" "$port" 2>/dev/null)"
-        set -e
-        [[ "$f" == "active" ]] && return 0
-    done < <(find "$ROOT" -name 'mcp-lease.json' -type f 2>/dev/null || true)
-    return 1
+    [[ -n "${PORT_HAS_ACTIVE_LEASE[$1]:-}" ]]
 }
 
 # list_kol_lease_pids_on_port <port>: echo Windows PIDs (one per line) that
@@ -612,12 +675,44 @@ list_kol_lease_pids_on_port() {
     fi
 }
 
+# SEE-1672 (contract 3): residue kill facts land in an append-only JSONL audit
+# file under GODOT_MCP_HOME. Both automatic callers discard this script's
+# stdout (configure-mcp-port.sh redirects to /dev/null; spawn.mjs runScript
+# sets stdio ignore), so console lines were the only record of a kill — zero
+# forensic trail. One line per kill (LIVE) / would-kill (--dry-run): pid,
+# port, verdict, the owner-index root set that backed the "unowned" judgment,
+# timestamp. Written BEFORE the kill: if the audit append fails, set -e aborts
+# the run loudly and the editor is NOT killed (fail-closed; per scope note in
+# the issue, audit-write-failure retry/fallback machinery stays out of scope).
+REAP_RESIDUE_AUDIT="${MULTICA_DIR}/reap-residue-audit.jsonl"
+mkdir -p "$MULTICA_DIR"
+audit_residue_action() {
+    AUDIT_ACTION="$1" AUDIT_PID="$2" AUDIT_PORT="$3" AUDIT_DRY="$DRY_RUN" \
+    AUDIT_ROOTS="$(printf '%s\n' "${OWNER_ROOTS[@]}")" \
+    node -e '
+        const fs = require("fs");
+        const rec = {
+            ts: new Date().toISOString(),
+            section: "residue",
+            action: process.env.AUDIT_ACTION,
+            pid: Number(process.env.AUDIT_PID),
+            port: Number(process.env.AUDIT_PORT),
+            reason: "residue_no_active_lease",
+            owner_scan_roots: String(process.env.AUDIT_ROOTS || "").split("\n").filter(Boolean),
+            dry_run: process.env.AUDIT_DRY === "1",
+        };
+        fs.appendFileSync(process.argv[1], JSON.stringify(rec) + "\n");
+    ' "$REAP_RESIDUE_AUDIT"
+}
+
 RESIDUE_KILLED=0
 for port in "${TRACKED_PORTS[@]}"; do
     # Build the comma-separated port list for ss (kept here for the rare pure
     # Linux case; the Windows path uses Get-NetTCPConnection per port above).
     [[ -n "$port" ]] || continue
     # If any active lease claims this port, the editor belongs to someone.
+    # (Claim lookup reads the prebuilt owner index — every root, not just the
+    # scan scope; SEE-1672 contract 1.)
     if port_has_active_lease "$port"; then
         continue
     fi
@@ -628,9 +723,11 @@ for port in "${TRACKED_PORTS[@]}"; do
         echo "[reap-stale-leases] RESIDUE editor on port=${port} (no active lease claims it; cmdline carries --kol-mcp-lease); pid=${rpid}"
         if (( DRY_RUN )); then
             echo "  -> (dry-run) would kill pid=${rpid}"
+            audit_residue_action "would-kill" "$rpid" "$port"
             RESIDUE_KILLED=$((RESIDUE_KILLED+1))
             continue
         fi
+        audit_residue_action "kill" "$rpid" "$port"
         kill_editor_pid "$rpid"
         echo "  -> killed pid=${rpid}"
         RESIDUE_KILLED=$((RESIDUE_KILLED+1))
@@ -758,7 +855,10 @@ pid_in_any_record() {
         ' 2>/dev/null)"
         [[ "$hit" == "1" ]] && return 0
     fi
-    # active leases: configured_by_pid match
+    # active leases: configured_by_pid match. Walks the OWNER INDEX roots
+    # (SEE-1672 contract 4: every kill/release authorization in this reaper
+    # consults the same complete view — a lease under any other --root still
+    # proves this pid belongs to a live session), not the narrowed scan scope.
     while IFS= read -r lease; do
         [[ -n "$lease" ]] || continue
         local cpid
@@ -768,7 +868,7 @@ pid_in_any_record() {
             } catch(_) {}
         ' "$lease" 2>/dev/null)"
         [[ -n "$cpid" && "$cpid" == "$target" ]] && return 0
-    done < <(find "$ROOT" -name 'mcp-lease.json' -type f 2>/dev/null || true)
+    done < <(find "${OWNER_ROOTS[@]}" -name 'mcp-lease.json' -type f 2>/dev/null || true)
     return 1
 }
 
