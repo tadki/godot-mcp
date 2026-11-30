@@ -145,6 +145,13 @@ try {
 //   切换等待；机器级扫描器（与 see1137/lease_matrix 同类），r10 实测
 //   180s 逐项预算溢出（standalone 36s 绿）→ 留串行桶。
 //
+//   see1672 三件 — reap-stale-leases.sh residue 段属主索引回归（SEE-1672
+//   §SPEC-001~005）：LIVE 驱动真实 reaper 与两个真实调用方，但全部破坏性
+//   动作都被桩 powershell.exe 拦截（Stop-Process 只记 kill 日志），租约/编辑
+//   器/监听全在 mktemp 沙箱 HOME 内，零真实进程、零端口绑定。按 reaper 家族
+//   惯例（see1137/see1148_p3_reclaim 同类）归串行桶，保证 stub 世界与其它
+//   真实 reaper 用例互斥。
+//
 //   test_see1244_cache_closure.mjs — PROACTIVE refresh 闭环断言挂 30s
 //   closure timer（负载校准预算，r2 恰以 30.5s 撞线红，r1/r3 绿）；
 //   cache 写入时机依赖 warm+CLI 连接的亚秒窗 → 留串行桶。
@@ -170,6 +177,9 @@ launch/tests/scripts/test_see1148_p3_reclaim.sh
 launch/tests/scripts/test_see1244_proxy_tools_cache.mjs
 launch/tests/scripts/test_see1244_runtime_held_wait.sh
 launch/tests/scripts/test_see1244_shim_handoff.mjs
+launch/tests/scripts/see1672/test_see1672_residue_owner_index.sh
+launch/tests/scripts/see1672/test_see1672_residue_audit.sh
+launch/tests/scripts/see1672/test_see1672_caller_forms.sh
 `;
 
 // SEE-1344 ⑫ graduation notes (2, drift residual → 2): event-driven-hardened
@@ -336,11 +346,11 @@ const serialEntries = parse(FAST_SERIAL);
 const fastEntries = [...parse(FAST_PARALLEL_SHELL), ...parse(FAST_NODE)];
 const longEntries = parse(LONG);
 
-if (serialEntries.length !== 14) {
-  throw new Error(`fast serial bucket expects 14 entries (18 − SEE-1363's 4 event-driven graduates: 1045/990/fork_wiring → FAST_PARALLEL_SHELL, cache_closure → FAST_NODE), resolved ${serialEntries.length} — update the bucket in sync with the SEE-1291 graduation flow`);
+if (serialEntries.length !== 17) {
+  throw new Error(`fast serial bucket expects 17 entries (18 − SEE-1363's 4 event-driven graduates: 1045/990/fork_wiring → FAST_PARALLEL_SHELL, cache_closure → FAST_NODE, + SEE-1672's 3 reaper owner-index regressions), resolved ${serialEntries.length} — update the bucket in sync with the SEE-1291 graduation flow`);
 }
-if (serialEntries.length + fastEntries.length !== 99) {
-  throw new Error(`fast tier expects 99 entries (serial + parallel; SEE-1344 ⑫ graduates + SEE-1348 WP4 m4_gate_matrix/m4_editor_pid_state + WP7 m6_coldstart + F-QA-1 qa_relay_wiring + SEE-1356 l7_seed_layout/status_segments/proxy_units + D1 warm_gate fix pin + SEE-1458 deployment bootstrap layouts harness), resolved ${serialEntries.length + fastEntries.length} — an entry was renamed/retired; update the list in sync with the SEE-1291 graduation flow`);
+if (serialEntries.length + fastEntries.length !== 102) {
+  throw new Error(`fast tier expects 102 entries (serial + parallel; SEE-1344 ⑫ graduates + SEE-1348 WP4 m4_gate_matrix/m4_editor_pid_state + WP7 m6_coldstart + F-QA-1 qa_relay_wiring + SEE-1356 l7_seed_layout/status_segments/proxy_units + D1 warm_gate fix pin + SEE-1458 deployment bootstrap layouts harness + SEE-1672 see1672 三件), resolved ${serialEntries.length + fastEntries.length} — an entry was renamed/retired; update the list in sync with the SEE-1291 graduation flow`);
 }
 if (longEntries.length !== 8) {
   throw new Error(`long tier expects 8 entries (SEE-1344 ⑫+: e5_concurrent joins the 7), resolved ${longEntries.length}`);
