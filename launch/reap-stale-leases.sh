@@ -38,6 +38,8 @@
 #                                                 # scan specific roots (--root
 #                                                 # is repeatable, SEE-1672)
 #   reap-stale-leases.sh --dry-run                # report only, no writes/kills
+#                                                 # (a residue would-kill still
+#                                                 # appends its audit record)
 #   reap-stale-leases.sh -h|--help
 #
 # Safety: this script WRITES (lease transitions to released) and KILLS
@@ -45,7 +47,10 @@
 # would happen. The WARNING below is non-aborting — operator explicit
 # confirmation pattern (cf. `git push --force`).
 #
-# Exit codes: 0 ok (always — staleness is normal, not an error).
+# Exit codes: 0 scan completed (staleness is normal, not an error; a missing
+# node is a no-op 0 too). 2 usage error. 130 interrupted during the LIVE
+# Ctrl-C window. Non-zero when a residue-pass audit record cannot be written:
+# the run aborts there and that editor is NOT killed (audit_residue_action).
 
 set -euo pipefail
 
@@ -71,7 +76,7 @@ MULTICA_DIR="${GODOT_MCP_HOME:-${HOME}/.config/godot-mcp}"
 
 print_usage() {
     cat <<'EOF'
-Usage: reap-stale-leases.sh [--root <workspace-root>] [--dry-run] [-h|--help]
+Usage: reap-stale-leases.sh [--root <workspace-root>]... [--dry-run] [-h|--help]
 
 Scan for stale mcp-lease.json sidecars (state=active but owner gone, or corrupt)
 and release them + kill their orphaned editor. Safe to run at every cold start.
@@ -81,7 +86,9 @@ Arguments:
                     scanned (SEE-1240 D1 passes one --root per registry
                     worktree; SEE-1672: repeated roots must not degrade to
                     last-one-wins). Default when omitted: $HOME/multica_workspaces.
-  --dry-run         Report what would be reaped without writing/killing.
+  --dry-run         Report what would be reaped without writing/killing, except
+                    that a residue would-kill still appends its audit record
+                    (see below).
   -h, --help        Show this help.
 
 Also sweeps $GODOT_MCP_HOME/godot-port-registry.json for entries whose proxy_pid is
@@ -122,8 +129,8 @@ while (( $# > 0 )); do
 done
 
 # Scan scope (contract 2): the per-lease cleanup pass walks exactly the passed
-# --root values, or the default full root when none were passed. Single-root
-# behavior is byte-for-byte the pre-SEE-1672 shape.
+# --root values, or the default full root when none were passed. With a single
+# --root that pass still walks that one root, as before SEE-1672.
 DEFAULT_FULL_ROOT="${HOME}/multica_workspaces"
 if (( ${#ROOTS[@]} == 0 )); then
     ROOTS=("$DEFAULT_FULL_ROOT")
@@ -285,7 +292,7 @@ proxy_pid_alive() {
     kill -0 "$pid" 2>/dev/null
 }
 
-# Walk every mcp-lease.json under ROOT.
+# Walk every mcp-lease.json under the scan scope (ROOTS).
 while IFS= read -r lease; do
     [[ -n "$lease" ]] || continue
     TOTAL=$((TOTAL+1))
