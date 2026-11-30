@@ -67,6 +67,14 @@ if [[ "$cmd" == *"Get-Process -Id "* ]]; then
     exit 0
 fi
 if [[ "$cmd" == *"Get-NetTCPConnection"* && "$cmd" =~ LocalPort\ ([0-9]+) ]]; then
+    # SEE-1672 §SPEC-015 one-shot trigger: fires on the FIRST listen query —
+    # strictly AFTER the reaper built its owner-index snapshot — so a test can
+    # publish a lease mid-sweep. Opt-in via SEE1672_STUB_TRIGGER; inert when
+    # unset.
+    if [[ -n "${SEE1672_STUB_TRIGGER:-}" && -x "$SEE1672_STUB_TRIGGER" && ! -f "$stub/.trigger-fired" ]]; then
+        : > "$stub/.trigger-fired"
+        "$SEE1672_STUB_TRIGGER" "$stub"
+    fi
     port="${BASH_REMATCH[1]}"
     if [[ -d "$stub/listen/$port" ]]; then
         for f in "$stub/listen/$port"/*; do

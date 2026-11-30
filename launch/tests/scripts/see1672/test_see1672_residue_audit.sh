@@ -123,6 +123,39 @@ else
     ok "A3: no audit record for the spared pid=$Z"
 fi
 
+# --------------------------------------- A4 (§SPEC-016): no candidates, no disk
+echo "===== A4: dry-run with no candidates leaves a nonexistent GODOT_MCP_HOME nonexistent ====="
+# Reset to an empty world and a nonexistent GODOT_MCP_HOME: whatever earlier
+# cases created must not leak into this verdict.
+rm -rf "$SEE1672_STUB_DIR/alive" "$SEE1672_STUB_DIR/lease-flag" "$SEE1672_STUB_DIR/listen"
+mkdir -p "$SEE1672_STUB_DIR/alive" "$SEE1672_STUB_DIR/lease-flag" "$SEE1672_STUB_DIR/listen"
+rm -rf "$SEE1672_GMHOME"
+see1672_run_reaper "$SEE1672_BASE/a4.out" --root "$A" --dry-run
+if [[ ! -e "$SEE1672_GMHOME" ]]; then
+    ok "A4: GODOT_MCP_HOME still absent after a candidate-free dry-run"
+else
+    ko "A4: dry-run created $SEE1672_GMHOME without any candidate (unconditional mkdir?)"
+fi
+
+# ------------------------------- A5 (§SPEC-016 positive control): audit writes
+echo "===== A5: LIVE kill in a nonexistent-GODOT_MCP_HOME sandbox still lands the audit record ====="
+W=864204
+see1672_stub_editor "$W" 6556
+see1672_run_reaper "$SEE1672_BASE/a5.out" --root "$A"
+see1672_kill_log | grep -qx "$W" \
+    && ok "A5: residue pass killed the unowned editor" \
+    || bad "A5: residue pass did not kill the unowned editor"
+if [[ -d "$SEE1672_GMHOME" && -f "$SEE1672_GMHOME/reap-residue-audit.jsonl" ]]; then
+    ok "A5: audit write created GODOT_MCP_HOME and the audit file"
+else
+    ko "A5: audit file missing after a LIVE kill (lazy mkdir broke the audit path?)"
+fi
+if see1672_audit_grep '(r) => r.pid === '"$W" | grep -q "MATCH"; then
+    ok "A5: audit record present for pid=$W"
+else
+    bad "A5: audit record missing for pid=$W"
+fi
+
 echo
 echo "===== summary: pass=$PASS fail=$FAIL ====="
 if (( FAIL > 0 )); then
