@@ -142,6 +142,63 @@ else
     bad "C4: kill missing from the audit file"
 fi
 
+# ---------------------------------------------------------------- C5
+# §SPEC-015 decision-time freshness: a lease published MID-SWEEP (after the
+# owner-index snapshot was built) must still protect its editor. The stub's
+# one-shot trigger fires on the FIRST listen query — strictly after the
+# snapshot — writing a live lease into passed root B5 and staging editor X5 on
+# port P5. Tri-state oracle: red on 14f8545 (snapshot-only verdict killed X5),
+# green on d104f20 (per-port re-find saw the lease in time) and on the fixed
+# code (fresh re-check before the kill). This is why the case asserts only the
+# kill/audit absence — not the "spared" log line, whose wording is fix-specific.
+echo "===== C5: lease published mid-sweep still protects its editor ====="
+A5="$SEE1672_WS_ROOT/slotA5/workdir"
+B5="$SEE1672_WS_ROOT/slotB5/workdir"
+mkdir -p "$A5" "$B5"
+# Port must be unclaimed by every EARLIER fixture in this script — C1/C2's
+# leases already claim 6553/6554 under the default root, and the C5 snapshot
+# (built at section start, covering the default root) would skip a claimed
+# port before the trigger ever fired, making the case green everywhere.
+P5=6575
+X5=864105
+cat > "$SEE1672_BASE/c5-trigger.sh" <<EOF
+#!/usr/bin/env bash
+stub="\$1"
+mkdir -p "\$stub/alive" "\$stub/lease-flag" "\$stub/listen/$P5"
+echo "godot" > "\$stub/alive/$X5"
+: > "\$stub/lease-flag/$X5"
+: > "\$stub/listen/$P5/$X5"
+mkdir -p "$B5/.godot"
+printf '{"schema_version":2,"runtime_id":"Revy-eee00005","task_id":"","port":$P5,"agent":"Revy","label":"revy","state":"active","lease_id":"22222222-3333-4444-8555-666666666666","worktree":"$B5","configured_at":"2026-01-01T00:00:00.000Z","configured_by_pid":999999001,"released_at":null,"notes":"SEE-1672 C5 mid-sweep publish"}\n' > "$B5/.godot/mcp-lease.json"
+EOF
+chmod +x "$SEE1672_BASE/c5-trigger.sh"
+export SEE1672_STUB_TRIGGER="$SEE1672_BASE/c5-trigger.sh"
+
+see1672_run_reaper "$SEE1672_BASE/c5-live.out" --root "$A5" --root "$B5"
+if [[ -f "$SEE1672_STUB_DIR/.trigger-fired" && -f "$B5/.godot/mcp-lease.json" ]]; then
+    ok "C5 LIVE: trigger fired mid-sweep, lease published into passed root B5"
+else
+    ko "C5 LIVE: trigger did not fire or lease missing — case proves nothing"
+fi
+see1672_assert_no_kill "$X5" "C5 LIVE"
+if see1672_audit_grep '(r) => r.pid === '"$X5" | grep -q "MATCH"; then
+    ko "C5 LIVE: audit recorded a kill/would-kill for the mid-sweep-protected pid=$X5"
+else
+    ok "C5 LIVE: no audit record for pid=$X5"
+fi
+
+# Same window, dry-run: re-arm the trigger and retract the lease so the
+# snapshot is again empty when the sweep starts.
+rm -f "$SEE1672_STUB_DIR/.trigger-fired" "$B5/.godot/mcp-lease.json"
+see1672_run_reaper "$SEE1672_BASE/c5-dry.out" --root "$A5" --root "$B5" --dry-run
+see1672_assert_no_kill "$X5" "C5 dry-run"
+if see1672_audit_grep '(r) => r.pid === '"$X5" | grep -q "MATCH"; then
+    ko "C5 dry-run: audit recorded an action for pid=$X5"
+else
+    ok "C5 dry-run: no audit record for pid=$X5"
+fi
+unset SEE1672_STUB_TRIGGER
+
 echo
 echo "===== summary: pass=$PASS fail=$FAIL ====="
 if (( FAIL > 0 )); then

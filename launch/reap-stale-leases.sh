@@ -605,7 +605,14 @@ TRACKED_PORTS=($(printf '%s\n' "${TRACKED_PORTS[@]}" | sort -u))
 # --root view — never against the narrowed scan scope. An active lease under
 # ANY root is owner evidence; the residue kill must not fire while it exists.
 # Built after the per-lease loop so a lease that loop just released is no
-# longer counted (same freshness the old per-port re-find had).
+# longer counted.
+#
+# Freshness (SEE-1672 §SPEC-015): this map is a SECTION-START PRE-FILTER, not
+# the kill verdict. The residue pass runs tens of seconds on WSL2; a lease
+# published mid-sweep would be invisible to a map-only verdict (the same
+# incomplete-view mis-kill as the --root narrowing, timing-triggered). The
+# decision-time view is port_has_active_lease_fresh below, re-queried for
+# every port that has candidate listeners right before its kill/would-kill.
 #
 # One find + one node read for the whole index: re-finding per tracked port
 # (the old shape) over the widened index would pay the full-tree cost once per
@@ -641,12 +648,34 @@ while IFS= read -r _op; do
     [[ -n "$_op" ]] && PORT_HAS_ACTIVE_LEASE["$_op"]=1
 done <<< "${_owner_ports:-}"
 
-# Has-lease-claim: does any active mcp-lease.json anywhere under the OWNER
-# INDEX (default full root ∪ all --root, SEE-1672 contract 1) claim this port?
-# Empty map entry means no agent currently owns it — the only "unowned" verdict
-# the residue pass may act on.
+# Has-lease-claim per the section-start PRE-FILTER: does any active lease in
+# the snapshot claim this port? Skips already-owned ports without paying a
+# listener probe; never the sole basis for a kill.
 port_has_active_lease() {
     [[ -n "${PORT_HAS_ACTIVE_LEASE[$1]:-}" ]]
+}
+
+# Decision-time owner verdict (SEE-1672 §SPEC-015): fresh scan of OWNER_ROOTS
+# for THIS port, run only when candidate listeners exist. This — not the
+# snapshot — is what a kill/would-kill must not contradict.
+port_has_active_lease_fresh() {
+    local port="$1" hit
+    hit="$( (find "${OWNER_ROOTS[@]}" -name 'mcp-lease.json' -type f 2>/dev/null || true) | node -e '
+        const fs = require("fs");
+        const rl = require("readline").createInterface({ input: process.stdin });
+        let found = false;
+        rl.on("line", (leasePath) => {
+            if (found || !leasePath) return;
+            try {
+                const o = JSON.parse(fs.readFileSync(leasePath, "utf8"));
+                if (String(o.state || "") === "active" && String(o.port || "") === process.argv[1]) {
+                    found = true;
+                }
+            } catch (_) {}
+        });
+        rl.on("close", () => { if (found) process.stdout.write("active"); });
+    ' "$port" 2>/dev/null)"
+    [[ "$hit" == "active" ]]
 }
 
 # list_kol_lease_pids_on_port <port>: echo Windows PIDs (one per line) that
@@ -684,9 +713,14 @@ list_kol_lease_pids_on_port() {
 # timestamp. Written BEFORE the kill: if the audit append fails, set -e aborts
 # the run loudly and the editor is NOT killed (fail-closed; per scope note in
 # the issue, audit-write-failure retry/fallback machinery stays out of scope).
+# SEE-1672 §SPEC-016: the GODOT_MCP_HOME directory is created lazily, here —
+# never up front. A dry-run with no candidates writes no record and must leave
+# a nonexistent GODOT_MCP_HOME nonexistent (runbook: dry-run reports, nothing
+# on disk); a HOME that cannot be created then only aborts a run that had an
+# actual kill/would-kill to record, never the candidate-free sweeps downstream.
 REAP_RESIDUE_AUDIT="${MULTICA_DIR}/reap-residue-audit.jsonl"
-mkdir -p "$MULTICA_DIR"
 audit_residue_action() {
+    mkdir -p "$MULTICA_DIR"
     AUDIT_ACTION="$1" AUDIT_PID="$2" AUDIT_PORT="$3" AUDIT_DRY="$DRY_RUN" \
     AUDIT_ROOTS="$(printf '%s\n' "${OWNER_ROOTS[@]}")" \
     node -e '
@@ -716,8 +750,17 @@ for port in "${TRACKED_PORTS[@]}"; do
     if port_has_active_lease "$port"; then
         continue
     fi
-    # No claim → any godot-editor on the port is a residue orphan.
+    # No claim in the section-start snapshot → any godot-editor on the port is
+    # a residue CANDIDATE. Before acting on candidates, re-verify the port's
+    # owner claims at DECISION time (SEE-1672 §SPEC-015): the snapshot can be
+    # tens of seconds stale, and a lease published mid-sweep is owner evidence
+    # exactly like one present at section start. Only paid when candidates
+    # exist, so the common fast path stays snapshot-cheap.
     mapfile -t residue_pids < <(list_kol_lease_pids_on_port "$port" | sort -u)
+    if (( ${#residue_pids[@]} > 0 )) && port_has_active_lease_fresh "$port"; then
+        echo "[reap-stale-leases] RESIDUE-CANDIDATE spared on port=${port}: an active lease appeared after the owner-index snapshot (fresh check)"
+        continue
+    fi
     for rpid in "${residue_pids[@]}"; do
         [[ -n "$rpid" ]] || continue
         echo "[reap-stale-leases] RESIDUE editor on port=${port} (no active lease claims it; cmdline carries --kol-mcp-lease); pid=${rpid}"
