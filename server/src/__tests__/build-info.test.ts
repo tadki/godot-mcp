@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveBuildSha, writeBuildInfo } from '../build-info.js';
 
@@ -21,19 +22,29 @@ describe('resolveBuildSha (§SPEC-030)', () => {
 });
 
 describe('writeBuildInfo (§SPEC-002)', () => {
-  it('writes {sha} into dist/build-info.json and returns its path', () => {
-    const infoPath = writeBuildInfo(SERVER_DIR, 'deadbeefcafebabe');
-    expect(infoPath).toBe(join(SERVER_DIR, 'dist', 'build-info.json'));
-    const parsed = JSON.parse(readFileSync(infoPath, 'utf-8')) as { sha?: string };
-    expect(parsed.sha).toBe('deadbeefcafebabe');
+  it('writes {sha} into <serverDir>/dist/build-info.json and returns its path', () => {
+    const serverDir = mkdtempSync(join(tmpdir(), 'build-info-test-'));
+    try {
+      const infoPath = writeBuildInfo(serverDir, 'deadbeefcafebabe');
+      expect(infoPath).toBe(join(serverDir, 'dist', 'build-info.json'));
+      const parsed = JSON.parse(readFileSync(infoPath, 'utf-8')) as { sha?: string };
+      expect(parsed.sha).toBe('deadbeefcafebabe');
+    } finally {
+      rmSync(serverDir, { recursive: true, force: true });
+    }
   });
 
   it('overwrites a previous stamp on the next call', () => {
-    writeBuildInfo(SERVER_DIR, 'first');
-    writeBuildInfo(SERVER_DIR, 'second');
-    const parsed = JSON.parse(
-      readFileSync(join(SERVER_DIR, 'dist', 'build-info.json'), 'utf-8')
-    ) as { sha?: string };
-    expect(parsed.sha).toBe('second');
+    const serverDir = mkdtempSync(join(tmpdir(), 'build-info-test-'));
+    try {
+      writeBuildInfo(serverDir, 'first');
+      writeBuildInfo(serverDir, 'second');
+      const parsed = JSON.parse(
+        readFileSync(join(serverDir, 'dist', 'build-info.json'), 'utf-8')
+      ) as { sha?: string };
+      expect(parsed.sha).toBe('second');
+    } finally {
+      rmSync(serverDir, { recursive: true, force: true });
+    }
   });
 });
