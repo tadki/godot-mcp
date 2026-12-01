@@ -96,6 +96,12 @@ export class GodotConnection extends EventEmitter {
   private heartbeatPending = false;
   private handshakeResult: HandshakeResult | null = null;
   private pendingCloseCode: ConnectionCloseCode | null = null;
+  // SEE-1677 §SPEC-028: cumulative gate refusals this process has seen. The
+  // open handler zeroes reconnectAttempt before the handshake, so without a
+  // cross-cycle counter a persistent gate refusal would restart the storm at
+  // RECONNECT_DELAYS[0] every cycle (same root cause the 4001 path solves
+  // with rejectionCount). Reset when the addon becomes compatible again.
+  private addonGateRejectionCount = 0;
 
   private lastDisconnectReason: DisconnectReason = 'never_connected';
   private rejectionCount = 0;
@@ -256,7 +262,16 @@ export class GodotConnection extends EventEmitter {
             // SEE-1677 S0: named gate failure — the connection must NOT enter
             // ready. Closing the socket routes recovery through the unchanged
             // close→scheduleReconnect machinery (reconnect/backoff untouched).
-            logger.error('Addon version gate failed — refusing readiness', {
+            // SEE-1677 §SPEC-028: escalate like the 4001 rejection — walk the
+            // backoff up the existing RECONNECT_DELAYS sequence (capped), and
+            // keep the log on the rate-limited channel so stderr does not grow
+            // per reconnect.
+            this.addonGateRejectionCount++;
+            this.reconnectAttempt = Math.min(
+              this.addonGateRejectionCount - 1,
+              RECONNECT_DELAYS.length - 1
+            );
+            logger.warningRateLimited('addon-gate-refusal', 'Addon version gate failed — refusing readiness', {
               reason: error.reason,
               addonVersion: error.addonVersion,
               error: errorMessage,
@@ -453,6 +468,10 @@ export class GodotConnection extends EventEmitter {
     }
 
     this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'success');
+    // SEE-1677 §SPEC-028: the addon recovered to a compatible major — clear
+    // the refusal counter so a later incompatibility escalates from the first
+    // backoff slot again.
+    this.addonGateRejectionCount = 0;
 
     logger.info('Handshake complete', {
       serverVersion: this.serverVersion,
@@ -715,14 +734,15 @@ export async function initializeConnection(): Promise<void> {
   });
 
   connection.on('addon_incompatible', ({ reason, addonVersion, serverVersion, serverBuildSha, supportedMajors }) => {
-    console.error(
-      `[godot-mcp] Addon incompatible (${reason}): server=${serverVersion} build=${serverBuildSha} supports addon majors [${supportedMajors.join(', ')}], addon reports ${addonVersion ?? 'nothing'}`
-    );
-    logger.error('Addon version gate failed — refusing readiness', {
+    // SEE-1677 §SPEC-028: rate-limited — this fires on every gate-refused
+    // reconnect; the previous per-event console.error/error pair made stderr
+    // grow linearly with the reconnect storm.
+    logger.warningRateLimited('addon-incompatible', 'Addon incompatible — refusing readiness', {
       reason,
       addonVersion,
-      supportedMajors,
+      serverVersion,
       serverBuildSha,
+      supportedMajors,
       suggestion: 'Close Godot and run: npx @tadki/godot-mcp --install-addon <project-path>',
     });
   });
