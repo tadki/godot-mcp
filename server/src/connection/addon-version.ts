@@ -2,7 +2,7 @@
 // version. 运行期纪律（SEE-1675 方案补遗 1 L-5）: SUPPORTED_ADDON_MAJOR_VERSIONS
 // must cover the in-service addon major (addons/godot_mcp/plugin.cfg, 4.x).
 // A release-please major bump must confirm/extend this set BEFORE the version
-// commit reaches the branch the规范检出 tracks.
+// commit reaches the branch the 规范检出 tracks.
 export const SUPPORTED_ADDON_MAJOR_VERSIONS: readonly number[] = [4];
 
 export type AddonVersionGateFailure = 'missing' | 'unparseable' | 'unsupported_major';
