@@ -41,6 +41,26 @@ export class GodotTimeoutError extends Error {
   }
 }
 
+// SEE-1677 S0: the named handshake-gate failure. Raised when the addon's
+// self-reported version fails the server's major-version support gate; the
+// connection must NOT enter ready. Callers branch on `reason` instead of
+// matching message text.
+export class GodotAddonIncompatibleError extends GodotConnectionError {
+  public readonly reason: 'missing' | 'unparseable' | 'unsupported_major';
+  public readonly addonVersion: string | null;
+
+  constructor(
+    reason: 'missing' | 'unparseable' | 'unsupported_major',
+    addonVersion: string | null,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GodotAddonIncompatibleError';
+    this.reason = reason;
+    this.addonVersion = addonVersion;
+  }
+}
+
 export function formatError(error: unknown): string {
   if (error instanceof GodotCommandError) {
     // Detail renders only when present — the no-detail form stays

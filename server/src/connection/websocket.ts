@@ -6,8 +6,14 @@ import {
   GodotConnectionClosedError,
   GodotCommandError,
   GodotTimeoutError,
+  GodotAddonIncompatibleError,
 } from '../utils/errors.js';
-import { getServerVersion } from '../version.js';
+import { getServerVersion, getBuildSha } from '../version.js';
+import {
+  SUPPORTED_ADDON_MAJOR_VERSIONS,
+  describeAddonVersionGateFailure,
+  evaluateAddonVersionGate,
+} from './addon-version.js';
 import { logger } from '../utils/logger.js';
 import { getTargetHost, getConnectionStrategy } from '../utils/connection-strategy.js';
 import { QUICK_TIMEOUT_MS } from './timeouts.js';
@@ -30,6 +36,7 @@ export type DisconnectReason =
   | 'connection_refused'
   | 'connection_lost'
   | 'closed_normally'
+  | 'addon_incompatible'
   | 'error';
 
 export interface ConnectionDiagnostics {
@@ -40,6 +47,9 @@ export interface ConnectionDiagnostics {
   lastErrorMessage: string | null;
   url: string;
   environment: 'wsl' | 'native';
+  // SEE-1677 S0 构建戳回显: the commit SHA this dist was built from ('unknown'
+  // before a build), readable alongside the rest of the connection state.
+  serverBuildSha: string;
 }
 
 // Typed codes carried by GodotConnectionClosedError when the bridge closes
@@ -53,7 +63,7 @@ export type ConnectionCloseCode =
   | 'CONNECTION_REFUSED'
   | 'CLOSE_UNKNOWN';
 
-export type HandshakeStatus = 'pending' | 'success' | 'failed' | 'timeout';
+export type HandshakeStatus = 'pending' | 'success' | 'failed' | 'timeout' | 'incompatible';
 
 export interface HandshakeResult {
   addonVersion: string;
@@ -150,6 +160,7 @@ export class GodotConnection extends EventEmitter {
       lastErrorMessage: this.lastErrorMessage,
       url: this.url,
       environment: strategy.environment,
+      serverBuildSha: getBuildSha(),
     };
   }
 
@@ -190,6 +201,14 @@ export class GodotConnection extends EventEmitter {
           lines.push(`Details: ${diag.reconnectAttempts} reconnection attempts made`);
         }
         lines.push('Suggestion: Check if Godot is still running.');
+        break;
+
+      case 'addon_incompatible':
+        lines.push('Status: Addon version incompatible with this server');
+        if (diag.lastErrorMessage) {
+          lines.push(`Details: ${diag.lastErrorMessage}`);
+        }
+        lines.push('Suggestion: Close Godot and update the addon: npx @tadki/godot-mcp --install-addon <project-path>');
         break;
 
       case 'never_connected':
@@ -233,6 +252,30 @@ export class GodotConnection extends EventEmitter {
           await this.performHandshake();
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
+          if (error instanceof GodotAddonIncompatibleError) {
+            // SEE-1677 S0: named gate failure — the connection must NOT enter
+            // ready. Closing the socket routes recovery through the unchanged
+            // close→scheduleReconnect machinery (reconnect/backoff untouched).
+            logger.error('Addon version gate failed — refusing readiness', {
+              reason: error.reason,
+              addonVersion: error.addonVersion,
+              error: errorMessage,
+              serverBuildSha: getBuildSha(),
+            });
+            this.lastDisconnectReason = 'addon_incompatible';
+            this.lastErrorMessage = errorMessage;
+            this.emit('addon_incompatible', {
+              reason: error.reason,
+              addonVersion: error.addonVersion,
+              serverVersion: this.serverVersion,
+              serverBuildSha: getBuildSha(),
+              supportedMajors: SUPPORTED_ADDON_MAJOR_VERSIONS,
+              projectPath: this.handshakeResult?.projectPath ?? '',
+            });
+            this.ws?.close();
+            reject(error);
+            return;
+          }
           logger.error('Handshake failed (addon may be outdated)', { error: errorMessage });
           this.emit('handshake_failed', { error: errorMessage });
         }
@@ -397,13 +440,50 @@ export class GodotConnection extends EventEmitter {
             project_name?: string;
           };
 
+          const reportedAddonVersion = typeof data.addon_version === 'string' ? data.addon_version : undefined;
+          const gate = evaluateAddonVersionGate(reportedAddonVersion);
+          if (!gate.compatible) {
+            // SEE-1677 S0: gate failure keeps the addon's self-report readable
+            // in the diagnostics, but the handshake never reaches 'success'
+            // and the connection never enters ready — the rejection propagates
+            // as the named GodotAddonIncompatibleError.
+            this.handshakeResult = {
+              addonVersion: reportedAddonVersion ?? 'unknown',
+              godotVersion: data.godot_version ?? 'unknown',
+              projectPath: data.project_path ?? '',
+              projectName: data.project_name ?? '',
+              handshakeStatus: 'incompatible',
+            };
+            clearTimeout(timeoutId);
+            this.pendingRequests.delete(request.id);
+            reject(
+              new GodotAddonIncompatibleError(
+                gate.reason,
+                reportedAddonVersion ?? null,
+                describeAddonVersionGateFailure(gate, {
+                  serverVersion: this.serverVersion,
+                  serverBuildSha: getBuildSha(),
+                  addonVersion: reportedAddonVersion ?? null,
+                })
+              )
+            );
+            return;
+          }
+
           this.handshakeResult = {
-            addonVersion: data.addon_version ?? 'unknown',
+            addonVersion: reportedAddonVersion ?? 'unknown',
             godotVersion: data.godot_version ?? 'unknown',
             projectPath: data.project_path ?? '',
             projectName: data.project_name ?? '',
             handshakeStatus: 'success',
           };
+
+          logger.info('Handshake complete', {
+            serverVersion: this.serverVersion,
+            addonVersion: this.handshakeResult.addonVersion,
+            serverBuildSha: getBuildSha(),
+            versionsMatch: this.versionsMatch,
+          });
 
           if (!this.versionsMatch) {
             this.emit('version_mismatch', {
@@ -616,6 +696,19 @@ export async function initializeConnection(): Promise<void> {
     logger.error('Handshake failed', {
       error,
       advisory: 'The addon may be outdated or incompatible. Connection will continue but some features may not work.',
+    });
+  });
+
+  connection.on('addon_incompatible', ({ reason, addonVersion, serverVersion, serverBuildSha, supportedMajors }) => {
+    console.error(
+      `[godot-mcp] Addon incompatible (${reason}): server=${serverVersion} build=${serverBuildSha} supports addon majors [${supportedMajors.join(', ')}], addon reports ${addonVersion ?? 'nothing'}`
+    );
+    logger.error('Addon version gate failed — refusing readiness', {
+      reason,
+      addonVersion,
+      supportedMajors,
+      serverBuildSha,
+      suggestion: 'Close Godot and run: npx @tadki/godot-mcp --install-addon <project-path>',
     });
   });
 
