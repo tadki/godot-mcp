@@ -34,7 +34,11 @@ trap 'rm -rf "$TMP"' EXIT
 make_slot() {
     local home="$1" container="$2" hash="$3" agent_id="$4"
     local hdir="$home/multica_workspaces/$container/$hash"
-    mkdir -p "$hdir/workdir/KingOfLikes-Godot/launch"
+    # SEE-1677 S1: the (a)-tier validity marker is project.godot +
+    # addons/godot_mcp/plugin.cfg (repo-root launch/ no longer qualifies).
+    mkdir -p "$hdir/workdir/KingOfLikes-Godot/addons/godot_mcp"
+    printf 'config_version=5\n' > "$hdir/workdir/KingOfLikes-Godot/project.godot"
+    printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$hdir/workdir/KingOfLikes-Godot/addons/godot_mcp/plugin.cfg"
     printf '{"workspace_id": "%s", "agent_id": "%s"}' "$WSID" "$agent_id" > "$hdir/.managed_env.json"
     printf '%s\n' "$hdir/workdir/KingOfLikes-Godot"
 }
