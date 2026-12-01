@@ -223,7 +223,7 @@ test('§SPEC-032: gate refusal through the real proxy — named, fast, no recove
             const pid = Number(hit.match(/pid=(\d+)/)[1]);
             if (!cliPids.includes(pid)) cliPids.push(pid);
         }
-    }, 200);
+    }, PID_SWEEP_MS);
 
     try {
         // initialize answers without spawning the editor chain (B1 lazy-load).
