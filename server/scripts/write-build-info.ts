@@ -1,19 +1,14 @@
 // SEE-1677 S0 (裁决 4 折中): stamp dist with the exact commit it was built
-// from. The handshake and connection diagnostics read this back, so a dist
-// that lagged the source is visible in the field (V-38). Builds happen in a
-// git checkout (dist is gitignored; npm-publishing is not a distribution
-// channel here), so a missing git repo fails the build loudly instead of
-// writing a wrong stamp.
-import { execSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+// from; the handshake and connection diagnostics read this back, so a dist
+// that lagged the source is visible in the field (V-38). Behavior lives in
+// src/build-info.ts (unit-tested); this is the build-entry shell.
+// SEE-1677 §SPEC-030: where no commit is resolvable (no .git), the stamp is
+// 'unknown' and the build still succeeds.
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveBuildSha, writeBuildInfo } from '../src/build-info.js';
 
 const serverDir = join(fileURLToPath(new URL('.', import.meta.url)), '..');
-const repoRoot = join(serverDir, '..');
-const sha = execSync('git rev-parse HEAD', { cwd: repoRoot, encoding: 'utf-8' }).trim();
-
-const distDir = join(serverDir, 'dist');
-mkdirSync(distDir, { recursive: true });
-writeFileSync(join(distDir, 'build-info.json'), `${JSON.stringify({ sha })}\n`);
-console.log(`[write-build-info] build_sha=${sha}`);
+const sha = resolveBuildSha(join(serverDir, '..'));
+const infoPath = writeBuildInfo(serverDir, sha);
+console.log(`[write-build-info] build_sha=${sha} (${infoPath})`);
