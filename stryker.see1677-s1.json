@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-js/master/api/schema/stryker-schema.json",
+  "//": [
+    "SEE-1677 stream-A hardener (§SPEC-008, S1 face) — per-batch StrykerJS",
+    "conf for the S1-touched worktree.mjs segment (SEE-1370 precedent).",
+    "Killer face: launch/tests/unit/see1677-worktree.test.mjs via the scoped",
+    "config launch/vitest.stryker.see1677.config.ts — in-process behavior",
+    "assertions on real fs fixtures (mktemp sandbox; config.mjs import-time",
+    "HOME/GODOT_MCP_HOME contract redirected into the sandbox). The shell",
+    "twin _has_launch_toolchain is judged cell-identically OUTSIDE Stryker by",
+    "the fast-tier truth-table harness with manual /tmp micro-mutations.",
+    "",
+    "Included (S1-touched segment, lines as of ad1bd76):",
+    "  launch/proxy/worktree.mjs:220-230  isGodotWorktree — the tightened",
+    "  criterion (project.godot AND addons/godot_mcp/plugin.cfg, both regular",
+    "  files; retired markers repo-root launch/ and .dev/godot-mcp/launch).",
+    "",
+    "Gate: non-equivalent survivors = 0 (§SPEC-008). Equivalence or",
+    "unreachable dispositions, if any, must be registered here with their",
+    "constructive proof — never via source-level disable comments (hardener",
+    "boundary: production code zero-diff)."
+  ],
+  "packageManager": "npm",
+  "testRunner": "vitest",
+  "buildCommand": "true",
+  "coverageAnalysis": "off",
+  "tempDirName": ".stryker-tmp-see1677-s1",
+  "cleanTempDir": true,
+  "reporters": [
+    "clear-text",
+    "progress",
+    "json"
+  ],
+  "mutate": [
+    "launch/proxy/worktree.mjs:220-230"
+  ],
+  "vitest": {
+    "configFile": "launch/vitest.stryker.see1677.config.ts",
+    "related": false
+  },
+  "concurrency": 4,
+  "timeoutMS": 30000,
+  "thresholds": {
+    "high": 100,
+    "low": 100,
+    "break": 100
+  },
+  "//thresholds": "SEE-1677 §SPEC-008: non-equivalent survivors must be 0, so the ratchet floor starts at 100. ONLY-UP; any registered equivalence must be proven in the conf registry above."
+}

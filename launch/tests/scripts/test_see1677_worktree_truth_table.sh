@@ -64,6 +64,17 @@ mk_fix() { # <name> — creates $TMP/<name> per the truth-table row
                    printf 'config_version=5\n' > "$d/project.godot" ;;
       legacy_dev)  mkdir -p "$d/.dev/godot-mcp/launch"
                    printf 'config_version=5\n' > "$d/project.godot" ;;
+      # SEE-1677 hardener: regular-file discipline rows (the criterion demands
+      # regular FILES, matching the node face's isFile rows) — a directory
+      # must not pass either -f test, and plugin.cfg alone must not qualify.
+      dir_project_godot) mkdir -p "$d/project.godot"
+                         mkdir -p "$d/addons/godot_mcp"
+                         printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$d/addons/godot_mcp/plugin.cfg" ;;
+      dir_plugin_cfg)    mkdir -p "$d"
+                         printf 'config_version=5\n' > "$d/project.godot"
+                         mkdir -p "$d/addons/godot_mcp/plugin.cfg" ;;
+      plugin_cfg_only)   mkdir -p "$d/addons/godot_mcp"
+                         printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$d/addons/godot_mcp/plugin.cfg" ;;
       *) echo "FAIL - unknown fixture $1"; exit 2 ;;
     esac
     printf '%s' "$d"
@@ -88,13 +99,16 @@ check_cell() {
     fi
 }
 
-section "真值表（§SPEC-004 六格 × 两实现）"
-check_cell current     true
-check_cell addon_only  true
-check_cell empty_addon false
-check_cell bare        false
-check_cell root_launch false
-check_cell legacy_dev  false
+section "真值表（§SPEC-004 六格 + hardener 规则文件行 × 两实现）"
+check_cell current           true
+check_cell addon_only        true
+check_cell empty_addon       false
+check_cell bare              false
+check_cell root_launch       false
+check_cell legacy_dev        false
+check_cell dir_project_godot false
+check_cell dir_plugin_cfg    false
+check_cell plugin_cfg_only   false
 
 echo
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
