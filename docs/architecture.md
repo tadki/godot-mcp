@@ -46,7 +46,12 @@ Every connection opens with an `mcp_handshake` in which the addon reports its `p
 | Addon reports | Result |
 |---|---|
 | A supported major (minor and patch may differ) | Ready as usual. A minor/patch difference only raises the `version_mismatch` advisory. |
-| An unsupported major, no version at all, or a version that doesn't start with `<digits>.` | **Named failure**: `GodotAddonIncompatibleError` with reason `unsupported_major`, `missing`, or `unparseable`. The connection never becomes ready, so every tool call fails with `Addon version incompatible with this server`, and the server keeps retrying on the backoff ladder above (capped at 30s, rate-limited in the log). |
+| An unsupported major, no version at all, or a version that doesn't start with `<digits>.` | **Named failure**: `GodotAddonIncompatibleError` with reason `unsupported_major`, `missing`, or `unparseable`. The connection never becomes ready, and the server keeps retrying on the backoff ladder above (capped at 30s, rate-limited in the log). |
+
+What the caller sees depends on the path:
+
+- **Straight to the server**, a tool call fails with the named diagnostic `Addon version incompatible with this server`; its `Details:` line carries the reason, both versions, and the supported majors.
+- **Through the launch control plane's proxy** (`launch/godot-mcp-proxy.mjs`), this currently surfaces as a warmup timeout instead — `editor warmup timed out …; please retry`. With the fork CLI in use, the proxy releases held calls only after the server reports `Connected to Godot`, and a refused handshake never gets that far. The refusal itself is in the log as `[godot-mcp] [warning] Addon version gate failed — refusing readiness`, so when calls time out that way, read the cause from the log (`docs/godot-mcp-runbook.md` §7).
 
 The gate is one-sided on purpose — the addon is never changed — so a newer server can protect itself against an addon it cannot drive. What it cannot catch is two addon builds that share a version number but behave differently.
 
