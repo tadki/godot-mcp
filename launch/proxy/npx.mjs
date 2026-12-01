@@ -115,11 +115,27 @@ function startNpx() {
                 errBuf = errBuf.slice(idx + 1);
                 if (/Connected to Godot/.test(line)) {
                     S.npxCliConnected = true;
+                    // SEE-1677 §SPEC-032: the CLI connected — any handshake-gate
+                    // refusal is over (same or upgraded addon now compatible);
+                    // resume the normal release flow.
+                    S.addonGateRefused = false;
+                    S.addonGateDetails = null;
                     stageLog('NPX_CLI_CONNECTED', `elapsed_ms=${Date.now() - (S.spawnStartedAt || S.startedAt)}`);
                     // SEE-1244 §6.2 (Revy QA defect #1): earliest point where warm
                     // + CLI-connected can both hold → the only reliable moment to
                     // pull the real list and close the cache. Idempotent per spawn.
                     maybeRefreshToolsCache();
+                }
+                else if (/Addon version gate failed|Addon incompatible/.test(line)) {
+                    // SEE-1677 §SPEC-032: the CLI's handshake gate refused the
+                    // addon's self-reported major. The trailing JSON in the log
+                    // line carries the named details (reason/addonVersion/
+                    // supportedMajors/serverBuildSha) for the held-call error.
+                    S.addonGateRefused = true;
+                    try {
+                        const jsonAt = line.indexOf('{');
+                        if (jsonAt !== -1) S.addonGateDetails = JSON.parse(line.slice(jsonAt));
+                    } catch { /* keep the previous details; the message alone still names the gate */ }
                 }
                 else if (/Disconnected from Godot|Reconnecting to Godot/.test(line)) S.npxCliConnected = false;
             }

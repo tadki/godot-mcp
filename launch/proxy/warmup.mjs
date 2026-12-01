@@ -132,7 +132,33 @@ async function warmupLoop() {
                 // Editor warm, probe stopped (slot free). Wait for the CLI to
                 // connect; bound the wait with the warmup timeout, then flush.
                 const nowWait = Date.now();
-                if (!S.recovering && (nowWait - S.spawnStartedAt) >= currentWarmupTimeout()) {
+                if (S.addonGateRefused && !S.npxCliConnected) {
+                    // SEE-1677 §SPEC-032: the CLI's handshake gate refused the
+                    // addon's self-reported major. Restarting the CLI or the
+                    // editor cannot heal that, so NO recovery action fires — no
+                    // RECOVERING entry, no CLI SIGTERM/respawn, no stop/reap/
+                    // start, no cold restart. Held calls get the named gate
+                    // error immediately (each tick, ~1s cadence — no extra
+                    // wait), and new arrivals do the same on the next tick.
+                    // `Connected to Godot` clears the refusal upstream and the
+                    // normal release path resumes without a proxy restart.
+                    if (S.pendingCalls.length > 0) {
+                        const d = S.addonGateDetails || {};
+                        const supported = Array.isArray(d.supportedMajors) ? d.supportedMajors.join(', ') : 'unknown';
+                        rejectQueue(
+                            `addon version gate refused: addon ${d.addonVersion ?? 'unknown'} is not supported by server ${d.serverVersion ?? 'unknown'} (build ${d.serverBuildSha ?? 'unknown'}) — supported addon major versions: ${supported}`,
+                            {
+                                state: 'addon_gate_refused',
+                                reason: d.reason ?? 'unsupported_major',
+                                addonVersion: d.addonVersion ?? null,
+                                serverVersion: d.serverVersion ?? null,
+                                serverBuildSha: d.serverBuildSha ?? null,
+                                supportedMajors: d.supportedMajors ?? null,
+                                hint: 'Close Godot and update the addon: npx @tadki/godot-mcp --install-addon <project-path>',
+                            },
+                        );
+                    }
+                } else if (!S.recovering && !S.addonGateRefused && (nowWait - S.spawnStartedAt) >= currentWarmupTimeout()) {
                     S.recovering = true;
                     S.recoveringEnteredAt = nowWait;
                     lastTcpOkAt = nowWait;
@@ -554,7 +580,30 @@ async function warmupLoop() {
             // in the fork lane probeOk is structurally true (no probe scheduled),
             // so lane-dependent timing would deadlock a never-binding editor.
             {
-                if (!S.recovering && (now - S.spawnStartedAt) >= currentWarmupTimeout()) {
+                // SEE-1677 §SPEC-032: the CLI's handshake gate refused the addon's
+                // self-reported major. Restarting the CLI or the editor cannot heal
+                // that, so NO recovery gate may fire while the refusal stands —
+                // held calls get the named gate error every tick (fast, actionable),
+                // and the proxy waits here for 'Connected to Godot' (which clears
+                // the refusal upstream and resumes the normal release flow).
+                if (S.addonGateRefused && !S.npxCliConnected) {
+                    if (S.pendingCalls.length > 0) {
+                        const d = S.addonGateDetails || {};
+                        const supported = Array.isArray(d.supportedMajors) ? d.supportedMajors.join(', ') : 'unknown';
+                        rejectQueue(
+                            `addon version gate refused: addon ${d.addonVersion ?? 'unknown'} is not supported by server ${d.serverVersion ?? 'unknown'} (build ${d.serverBuildSha ?? 'unknown'}) — supported addon major versions: ${supported}`,
+                            {
+                                state: 'addon_gate_refused',
+                                reason: d.reason ?? 'unsupported_major',
+                                addonVersion: d.addonVersion ?? null,
+                                serverVersion: d.serverVersion ?? null,
+                                serverBuildSha: d.serverBuildSha ?? null,
+                                supportedMajors: d.supportedMajors ?? null,
+                                hint: 'Close Godot and update the addon: npx @tadki/godot-mcp --install-addon <project-path>',
+                            },
+                        );
+                    }
+                } else if (!S.recovering && (now - S.spawnStartedAt) >= currentWarmupTimeout()) {
                     // T2: warmup window exhausted. SEE-1111 目标2 (180s-window
                     // fallback): answer the held first call(s) NOW with a retryable
                     // timeout diagnostic instead of hanging them until FAILED_EXIT —
