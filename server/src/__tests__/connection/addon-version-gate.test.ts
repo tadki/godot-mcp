@@ -305,12 +305,12 @@ describe('GodotConnection handshake gate (SEE-1677 S0)', () => {
 
   it('recovered addon becomes ready and a later refusal restarts the escalation', async () => {
     let answer = '5.0.0';
-    let liveSocket: WsSocket | null = null;
+    const holder: { socket: WsSocket | null } = { socket: null };
     const bridge = await startFakeBridge({ addon_version: '5.0.0' });
     // 让桥的握手应答可变、并可在就绪后主动断开以触发下一轮重连。
     bridge.wss.removeAllListeners('connection');
     bridge.wss.on('connection', (socket: WsSocket) => {
-      liveSocket = socket;
+      holder.socket = socket;
       socket.on('message', (raw) => {
         let msg: { id: string; command: string } | undefined;
         try {
@@ -339,7 +339,7 @@ describe('GodotConnection handshake gate (SEE-1677 S0)', () => {
     answer = '5.0.0';
     const delaysAfterRecovery: number[] = [];
     connection.on('reconnecting', ({ delay }: { delay: number }) => delaysAfterRecovery.push(delay));
-    liveSocket?.close();
+    holder.socket?.close();
     await waitForEvent(connection, 'reconnecting', 4000);
     await waitForEvent(connection, 'reconnecting', 5000);
     await waitForEvent(connection, 'reconnecting', 6000);
