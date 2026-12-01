@@ -19,7 +19,7 @@
 #
 # Fix under test (Option 3 + 防线 3, Archi acceptance 03772528):
 #   * launcher resolve_worktree_root() searches DOWN from cwd for a subdir with
-#     BOTH project.godot AND launch before the SCRIPT_DIR fallback
+#     project.godot AND addons/godot_mcp/plugin.cfg before the SCRIPT_DIR fallback
 #   * proxy resolveWorktreeForSpawn() does the same
 #   * configure-mcp-port.sh guard_write_target() fails fast on the shared D-drive
 #     master checkout / any branch=master checkout
@@ -83,12 +83,14 @@ git -C "$KNOWN_SHARED" commit -qm "baseline" 2>/dev/null || true
 # Two independent private agent worktrees, each a real Godot-project-shaped
 # checkout carrying the launch toolchain (down-search discriminator). Direction 3:
 # project.godot carries no port state — only the sidecar does.
+# SEE-1677 S1: the down-search discriminator is project.godot +
+# addons/godot_mcp/plugin.cfg (repo-root launch/ no longer qualifies).
 WORKTREE_A="$TMPDIR/agentA/KingOfLikes-Godot"
 WORKTREE_B="$TMPDIR/agentB/KingOfLikes-Godot"
 for wt in "$WORKTREE_A" "$WORKTREE_B"; do
-    mkdir -p "$wt/launch"
+    mkdir -p "$wt/addons/godot_mcp"
     printf 'config_version=5\n\n[godot_mcp]\n\nbind_mode=1\ncustom_bind_ip=""\n' > "$wt/project.godot"
-    touch "$wt/launch/.marker"
+    printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$wt/addons/godot_mcp/plugin.cfg"
 done
 
 # Read a sidecar field via node (no jq dependency — matches the toolchain and the
@@ -231,9 +233,9 @@ fi
 
 # --- 6. proxy-style down-search resolves the private worktree (isolation) ---
 sep "6. proxy resolveWorktreeForSpawn down-search (isolation)"
-# Re-implement the exact resolver discriminator (project.godot AND launch
-# toolchain) from two independent workdir roots — proves each agent resolves its
-# OWN checkout, not a shared one.
+# Re-implement the exact resolver discriminator (SEE-1677 S1: project.godot
+# AND addons/godot_mcp/plugin.cfg) from two independent workdir roots — proves
+# each agent resolves its OWN checkout, not a shared one.
 PROBE_NODE='
 const fs = require("fs"); const path = require("path");
 const cwd = process.cwd();
@@ -243,7 +245,7 @@ for (const entry of fs.readdirSync(cwd)) {
     let st; try { st = fs.statSync(sub); } catch { continue; }
     if (!st.isDirectory()) continue;
     if (fs.existsSync(path.join(sub, "project.godot")) &&
-        fs.existsSync(path.join(sub, "launch"))) {
+        fs.existsSync(path.join(sub, "addons", "godot_mcp", "plugin.cfg"))) {
         process.stdout.write(sub); process.exit(0);
     }
 }

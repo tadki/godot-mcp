@@ -85,7 +85,10 @@ done
 declare -A WT=()
 for a in "${AGENTS[@]}"; do
     wt="$TMPDIR/agent_${a}/KingOfLikes-Godot"
-    mkdir -p "$wt/launch"
+    # SEE-1677 S1: the worktree validity marker is project.godot +
+    # addons/godot_mcp/plugin.cfg (repo-root launch/ no longer qualifies).
+    mkdir -p "$wt/addons/godot_mcp"
+    printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$wt/addons/godot_mcp/plugin.cfg"
     git -C "$wt" init -q 2>/dev/null || true
     git -C "$wt" config user.email "test@example.com" 2>/dev/null || true
     git -C "$wt" config user.name "Test" 2>/dev/null || true
@@ -93,7 +96,6 @@ for a in "${AGENTS[@]}"; do
     # Direction 3: project.godot carries no port state — only the sidecar does.
     # Use the HEAD shape (config_version + [godot_mcp] empty section + bind).
     printf 'config_version=5\n\n[godot_mcp]\n\nbind_mode=1\ncustom_bind_ip=""\n' > "$wt/project.godot"
-    touch "$wt/launch/.marker"
     git -C "$wt" add -A >/dev/null 2>&1 || true
     git -C "$wt" commit -qm "clean baseline" >/dev/null 2>&1 || true
     WT["$a"]="$wt"
