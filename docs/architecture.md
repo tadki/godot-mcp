@@ -39,6 +39,19 @@ The editor bridge serves a single client. When a second client connects while on
 
 This logic lives in `godot/addons/godot_mcp/websocket_server.gd`.
 
+### Version gate: the addon's major must be supported
+
+Every connection opens with an `mcp_handshake` in which the addon reports its `plugin.cfg` version. Before the server treats the connection as ready, it checks that version's **major** against `SUPPORTED_ADDON_MAJOR_VERSIONS` in `server/src/connection/addon-version.ts`:
+
+| Addon reports | Result |
+|---|---|
+| A supported major (minor and patch may differ) | Ready as usual. A minor/patch difference only raises the `version_mismatch` advisory. |
+| An unsupported major, no version at all, or a version that doesn't start with `<digits>.` | **Named failure**: `GodotAddonIncompatibleError` with reason `unsupported_major`, `missing`, or `unparseable`. The connection never becomes ready, so every tool call fails with `Addon version incompatible with this server`, and the server keeps retrying on the backoff ladder above (capped at 30s, rate-limited in the log). |
+
+The gate is one-sided on purpose — the addon is never changed — so a newer server can protect itself against an addon it cannot drive. What it cannot catch is two addon builds that share a version number but behave differently.
+
+Once the addon is back on a supported major, the next retry connects normally; nothing needs a restart.
+
 ## Deterministic game time
 
 `godot_editor_edit run frozen=true` boots the game with the clock frozen from frame 0, and `godot_game_time` owns the clock from there:
@@ -70,6 +83,11 @@ The server and addon are released together and share one version number:
 - [release-please](https://github.com/googleapis/release-please) drives versioning from conventional commits; the release workflow syncs the version into the addon's `plugin.cfg` and regenerates docs.
 - The npm package bundles the addon, which is what `npx @tadki/godot-mcp --install-addon <path>` copies into your project. Each GitHub release also attaches the addon as a zip.
 - The MCP panel shows both versions and warns on mismatch.
+
+Two rules travel with that shared version number:
+
+- **A major bump must clear the version gate.** Before the version commit is merged, make sure `SUPPORTED_ADDON_MAJOR_VERSIONS` still lists every addon major that is in service where the server will run — a project's installed addon does not update itself when the server does. Widen or confirm the set in the same change that bumps the major, never after.
+- **`server/dist` carries a build stamp.** `npm run build` records the commit it was built from in `server/dist/build-info.json` (`{"sha": "<commit>"}`; `unknown` when the tree has no commit, such as a source export). The stamp is echoed as `serverBuildSha` in the `Handshake complete` log line and in the version-gate failure details. Compare it with `git rev-parse HEAD` of the checkout that is running: equal means the build matches the source; different means the source moved on and `dist` is stale. Nothing rebuilds a stale `dist` on its own — rebuild with `cd server && npm run build`, from a clean checkout (the stamp names the commit, not whether the tree was dirty).
 
 ## Repo layout
 

@@ -48,13 +48,40 @@ If your client started the server while Godot was still in **Localhost** bind mo
 
 ## Server and addon versions disagree
 
-The MCP panel shows both the addon version and (when connected) the server version, and warns when they differ. The two are released together and expected to match. To update the addon in your project:
+The MCP panel shows both the addon version and (when connected) the server version, and warns when they differ. The two are released together and expected to match. What a mismatch means depends on the major:
+
+- **Same major, different minor or patch** — a warning only. The server works.
+- **Different major, or the addon reports no usable version** — the server refuses the connection. It never becomes ready and keeps retrying with backoff.
+
+How the refusal shows up:
+
+- Server log: `[godot-mcp] [warning] Addon version gate failed — refusing readiness {"reason": "unsupported_major", "addonVersion": "5.0.0", ...}`. The `reason` is `unsupported_major`, `missing`, or `unparseable`.
+- A tool call that reaches the server fails with `Status: Addon version incompatible with this server`. Its `Details:` line names the addon version, the server version and build, and the supported majors — read it to see which side is off.
+
+To update the addon in your project:
 
 ```bash
 npx @tadki/godot-mcp --install-addon /path/to/your/godot/project
 ```
 
-Add `--force` if you intentionally need to downgrade. Restart the Godot editor afterwards.
+Add `--force` if you intentionally need to downgrade. Restart the Godot editor afterwards. If your project pins the addon some other way (a submodule, a vendored copy), move that pin instead.
+
+If the server is the side that should move, update it to a build that supports the addon's major. Extending `SUPPORTED_ADDON_MAJOR_VERSIONS` yourself is a compatibility claim — only do it after checking the server against that addon major.
+
+## Which server build is running
+
+Every build writes the commit it was built from to `server/dist/build-info.json`:
+
+```bash
+cat server/dist/build-info.json   # {"sha":"<commit>"}
+git rev-parse HEAD                # what the checkout is on now
+```
+
+- **Equal** — the build matches the source.
+- **Different** — the source moved on and `dist` is stale. Rebuild with `cd server && npm run build` (and `chmod +x dist/cli.js` if you launch that file directly). A stale build is not rebuilt for you: the launcher only builds when `dist/cli.js` is missing.
+- **`unknown`** — built from a tree with no commit (a source export), or the file is missing because no build has run yet.
+
+The same value is echoed as `serverBuildSha` in the `Handshake complete` log line (visible with `GODOT_MCP_VERBOSE=1`), so a log from the field tells you which commit was running. The stamp does not record a dirty tree — build from a clean checkout.
 
 ## Where errors show up
 
