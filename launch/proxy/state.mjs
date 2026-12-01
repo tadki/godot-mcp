@@ -68,6 +68,13 @@ export const S = {
     restartHold: null,
     npxTransportReady: false,
     npxCliConnected: false,
+    // SEE-1677 §SPEC-032: the CLI's handshake gate refused the addon's
+    // self-reported major. Parsed from the CLI's stderr gate log lines; held
+    // calls get the named error immediately and the RECOVERING self-heal
+    // machinery is bypassed (restarting the CLI/editor cannot heal it).
+    // Cleared when the CLI reports 'Connected to Godot'.
+    addonGateRefused: false,
+    addonGateDetails: null,
     npxReadyDropped: false,
     lastMutationAtMs: 0,
     lastFrameAdvanceAtMs: 0,
