@@ -46,7 +46,7 @@ const PID_SWEEP_MS = 200;
 const CLOSE_RACE_MS = 2000;
 const KILL_GRACE_MS = 3000;
 const POST_KILL_CHECK_MS = 400;
-const OBSERVE_WINDOW_MS = 4000;
+const OBSERVE_WINDOW_MS = 20_000; // covers the pre-fix implementation's RECOVERING entry (~3s) and its CLI SIGTERM-respawn (~+18s)
 const TICK_MS = 100;
 const HARD_EXIT_MS = 240_000;
 
@@ -86,18 +86,22 @@ class FakeBridge {
 
 function makeStub(name, sandboxDir, marksDir) {
     const stub = path.join(sandboxDir, `stub-${name}.sh`);
+    // Pre-create the marks file: zero calls must read as an EMPTY file, and a
+    // missing file is an environment fault that markCount turns red (§SPEC-032
+    // 返修 3, 目标 2: readers fail loud instead of defaulting to 0).
+    writeFileSync(path.join(marksDir, `${name}.marks`), '');
     writeFileSync(stub, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${path.join(marksDir, `${name}.marks`)}"\nexit 0\n`);
     chmodSync(stub, 0o755);
     return stub;
 }
 
+// Fail-loud reader (§SPEC-032 返修 3, 目标 2): the marks files are pre-created
+// at setup, so a missing/unreadable file is an environment fault — this throws
+// (test goes red) instead of silently returning 0, which is exactly the
+// empty-turn defect the tidy round caught in the previous revision.
 function markCount(marksDir, name) {
-    try {
-        const raw = readFileSync(path.join(marksDir, `${name}.marks`), 'utf-8').trim();
-        return raw.length === 0 ? 0 : raw.split('\n').length;
-    } catch {
-        return 0;
-    }
+    const raw = readFileSync(path.join(marksDir, `${name}.marks`), 'utf-8').trim();
+    return raw.length === 0 ? 0 : raw.split('\n').length;
 }
 
 function startProxy({ bridgePort, sandboxDir, marksDir }) {
@@ -205,7 +209,7 @@ async function waitFor(predicate, timeoutMs, what) {
     assert.fail(`timeout waiting for ${what} (${timeoutMs}ms)`);
 }
 
-test('§SPEC-032: gate refusal through the real proxy — named, fast, no recovery actions, auto-recovery', { timeout: 120_000 }, async () => {
+test('§SPEC-032: gate refusal through the real proxy — named, fast, no recovery actions, auto-recovery', { timeout: 200_000 }, async () => {
     assert.ok(!!FORK_CLI && true);
     const sandboxDir = mkdtempSync(path.join(tmpdir(), 'see1677-gate-home-'));
     const marksDir = path.join(sandboxDir, 'marks');
@@ -251,11 +255,27 @@ test('§SPEC-032: gate refusal through the real proxy — named, fast, no recove
         assert.ok(Date.now() - t1 <= BUDGET_MS, 'second call exceeded 5s');
         assert.match(String(call2.error?.message), /addon version gate refused/);
 
-        // C. zero recovery actions while the refusal persists; single CLI spawn.
-        await new Promise((r) => setTimeout(r, OBSERVE_WINDOW_MS)); // observation window (hot window 3s would have triggered RECOVERING)
-        for (const helper of ['start', 'stop', 'reap', 'configure']) {
-            assert.equal(markCount(marksDir, helper), 0, `helper '${helper}' must not run during a gate refusal`);
+        // C. no recovery actions while the refusal persists — DIFFERENTIAL
+        //    verdict per the clarified §SPEC-032 wording: the startup
+        //    port-busy evict (fake bridge holds the port; arbiter runs
+        //    stop+reap once) legitimately precedes the gate refusal onset, so
+        //    the baseline is the count right AFTER call1's named refusal.
+        //    Within the observation window (OBSERVE_WINDOW_MS = 20s — well
+        //    past where the pre-fix implementation entered RECOVERING at ~3s
+        //    and SIGTERM-respawned the CLI at ~+18s) stop/reap/start counts
+        //    must NOT grow; start and configure stay at absolute zero from
+        //    the very beginning.
+        const baselineAfterRefusal = {
+            stop: markCount(marksDir, 'stop'),
+            reap: markCount(marksDir, 'reap'),
+            start: markCount(marksDir, 'start'),
+        };
+        await new Promise((r) => setTimeout(r, OBSERVE_WINDOW_MS)); // observation window, see timing note above
+        for (const helper of ['stop', 'reap', 'start']) {
+            assert.equal(markCount(marksDir, helper), baselineAfterRefusal[helper], `helper '${helper}' count grew during the gate-refusal window`);
         }
+        assert.equal(markCount(marksDir, 'configure'), 0, 'configure must stay at absolute zero from the start');
+        assert.equal(markCount(marksDir, 'start'), 0, 'start must stay at absolute zero from the start');
         assert.equal(cliSpawnCount(), 1, 'CLI must not be respawned during a gate refusal');
 
         // D. bridge reports a supported major → next call forwards within 5s,
@@ -264,7 +284,7 @@ test('§SPEC-032: gate refusal through the real proxy — named, fast, no recove
         // The CLI reconnects on its own backoff ladder; wait until the PROXY
         // has observed the stderr 'Connected to Godot' line (the gate flag
         // clears on the proxy side with that line) before the recovery call.
-        await waitFor(() => stderrText().includes('Connected to Godot'), 8000, 'proxy observed CLI connected');
+        await waitFor(() => stderrText().includes('Connected to Godot'), 35000, 'proxy observed CLI connected (the D1 escalation ladder is capped at 30s, so the next reconnect slot can be up to 30s away)');
         const t2 = Date.now();
         const call4 = await rpc('tools/call', { name: 'godot_runtime_state', arguments: {} });
         assert.ok(Date.now() - t2 <= BUDGET_MS, `recovery call took ${Date.now() - t2}ms`);
