@@ -26,8 +26,11 @@ WS="11111111-2222-3333-4444-555555555555"
 WS_BASE="$BASE/ws/${WS}"
 mk_wt() {  # mk_wt <hash>
   local wt="$WS_BASE/$1/workdir/KingOfLikes-Godot"
-  mkdir -p "$wt/.dev/godot-mcp/launch" "$wt/.godot"
+  # SEE-1677 S1: the worktree marker is now project.godot +
+  # addons/godot_mcp/plugin.cfg (the retired .dev marker no longer qualifies).
+  mkdir -p "$wt/addons/godot_mcp" "$wt/.godot"
   printf 'config_version=5\n' > "$wt/project.godot"
+  printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$wt/addons/godot_mcp/plugin.cfg"
   printf '%s\n' "$wt"
 }
 WT_OLD="$(mk_wt c508560b)"   # 残留 slot（路径 B 漂移前会错选这个）
@@ -40,7 +43,7 @@ import fs from "node:fs"; import path from "node:path";
 const stat=fs.promises.stat, readdir=fs.promises.readdir;
 function scriptDir(){ return process.argv[1]; }
 async function isGodotWorktree(dir){
-  try{ await stat(path.join(dir,"project.godot")); await stat(path.join(dir,".dev","godot-mcp","launch")); return true; }catch{return false;}
+  try{ const [p,c]=await Promise.all([stat(path.join(dir,"project.godot")),stat(path.join(dir,"addons","godot_mcp","plugin.cfg"))]); return p.isFile()&&c.isFile(); }catch{return false;}
 }
 async function resolveWorktreeForSpawn(){
   if(process.env.KOL_PROJECT_GODOT){ try{ await stat(process.env.KOL_PROJECT_GODOT); return path.dirname(process.env.KOL_PROJECT_GODOT);}catch(e){process.stderr.write("DRIFT_REFUSED "+e.code+"\n"); return null;} }

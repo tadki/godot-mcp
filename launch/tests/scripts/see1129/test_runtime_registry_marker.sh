@@ -38,7 +38,13 @@ make_runtime() {
     local hash="$1" agent="$2" issue="$3" with_launch="$4" mtime="$5"
     local rt="$BASE/multica_workspaces/$WSID/$hash"
     mkdir -p "$rt"
-    [[ "$with_launch" == "1" ]] && mkdir -p "$rt/workdir/KingOfLikes-Godot/.dev/godot-mcp/launch"
+    # SEE-1677 S1: the validity marker is project.godot +
+    # addons/godot_mcp/plugin.cfg (retired layouts no longer qualify).
+    if [[ "$with_launch" == "1" ]]; then
+        mkdir -p "$rt/workdir/KingOfLikes-Godot/addons/godot_mcp"
+        printf 'config_version=5\n' > "$rt/workdir/KingOfLikes-Godot/project.godot"
+        printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$rt/workdir/KingOfLikes-Godot/addons/godot_mcp/plugin.cfg"
+    fi
     if [[ "$agent" != "-" ]]; then
         cat >"$rt/.managed_env.json" <<EOF
 {"managed_by":"multica-daemon-managed-env","workspace_id":"$WSID","issue_id":"$issue","agent_id":"$agent"}
@@ -83,7 +89,9 @@ rm -rf "$BASE/multica_workspaces" "$S1_TMP"
 # ---------- S2: marker present, managed_env MISSING for current hash ----------
 S2_TMP="$BASE/s2tmp"; mkdir -p "$S2_TMP"
 make_runtime "aaaa0001" "$AGENT_ID" "issue-old" 1 100
-mkdir -p "$BASE/multica_workspaces/$WSID/cccc0003/workdir/KingOfLikes-Godot/.dev/godot-mcp/launch"
+mkdir -p "$BASE/multica_workspaces/$WSID/cccc0003/workdir/KingOfLikes-Godot/addons/godot_mcp"
+printf 'config_version=5\n' > "$BASE/multica_workspaces/$WSID/cccc0003/workdir/KingOfLikes-Godot/project.godot"
+printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$BASE/multica_workspaces/$WSID/cccc0003/workdir/KingOfLikes-Godot/addons/godot_mcp/plugin.cfg"
 touch "$S2_TMP/.cc-aligned-$(enc "$BASE/multica_workspaces/$WSID/cccc0003/workdir/KingOfLikes-Godot")"
 got="$(run_resolver "$S2_TMP")"
 want="$BASE/multica_workspaces/$WSID/cccc0003/workdir/KingOfLikes-Godot"
