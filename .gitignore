@@ -46,6 +46,11 @@ npm-debug.log*
 # Test coverage
 coverage/
 
+# Runtime state of the control plane (SEE-1677 §SPEC-031): the proxy/editor
+# startup lock tree lives under launch/held/<runtime_id>/ — it must never
+# surface in git status or trip repo-sync's stash on release pulls.
+launch/held/
+
 # AI assistant working files
 ai/
 .copilot/
