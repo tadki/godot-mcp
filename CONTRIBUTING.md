@@ -85,6 +85,8 @@ When your PR is merged:
 
 The MCP server and Godot addon share version numbers and are released together.
 
+A major bump also has to clear the handshake version gate: before the version commit is merged, make sure `SUPPORTED_ADDON_MAJOR_VERSIONS` (`server/src/connection/addon-version.ts`) still lists every addon major that is in service — a server that drops a major refuses to connect to projects still on it. See [Versioning and releases](docs/architecture.md#versioning-and-releases).
+
 ## Architecture
 
 ```

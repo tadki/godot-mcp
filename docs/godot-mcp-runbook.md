@@ -1,7 +1,8 @@
 # godot-mcp 运维手册（Runbook）
 
-> 适用范围：fork `tadki/godot-mcp` 的 launch 层——磁盘运行时状态机、审计轨迹、锁族与回收链（SEE-1338/1348/1363/1365/1370/1672 批次沉淀）。游戏态工具（`mcp_watch` / `_mcp_state()`）不在本文范围，见 `addons/godot_mcp/docs/runtime-state-guide.md`。
+> 适用范围：fork `tadki/godot-mcp` 的 launch 层——磁盘运行时状态机、审计轨迹、锁族与回收链（SEE-1338/1348/1363/1365/1370/1672/1677 批次沉淀）。游戏态工具（`mcp_watch` / `_mcp_state()`）不在本文范围，见 `docs/runtime-state-guide.md`。
 > 第一原则：**落盘状态是唯一真源**。任何裁决（接管、复用、冷启动、清扫）都以盘上记录为准；proxy 内存态不构成裁决依据。
+> 路径记法：`<launch>` 指 launch 层所在目录，也就是 launcher 自己所在的 `launch/`（launcher 以 `SCRIPT_DIR` 定位脚本与启动锁）。它的实际位置随控制面的落点而定：拆库一期切换前是宿主检出里的 `addons/godot_mcp/launch/`，切换后是规范检出 `~/tools/godot-mcp/launch/`。下文 launch 层的路径一律写成 `<launch>/…`；操作对象必须是与要处置的锁、状态同一份控制面，落点与放行见 `docs/release-runbook.md`。
 
 ## 1. 文件布局与读写契约
 
@@ -14,7 +15,7 @@
 | residue kill 审计 | `$GODOT_MCP_HOME/reap-residue-audit.jsonl` | 追加式 JSONL：`{ts, section, action, pid, port, reason, owner_scan_roots, dry_run}` | 与 events.jsonl 相反——审计是 kill 的前置条件：写不出来就不杀，并以非零码中止 reaper；目录与文件只在写第一条记录时创建；不轮转（§6.1） |
 | held-runtime 逻辑锁 | `$GODOT_MCP_HOME/held-runtime/<rid>/`（`owner` + `since`） | 「谁在管理本 runtime 的编辑器」的互斥锁 | mkdir 原子获取；owner 记录 proxy pid（WSL 侧 node pid） |
 | arbiter 端口锁 | `$GODOT_MCP_HOME/godot-mcp-held/<port>/`（`pid` + `meta`） | per-port 物理锁（端口分配仲裁） | 同上，mkdir 原子 |
-| launcher 启动锁 | `addons/godot_mcp/launch/held/<rid>/pid` | launcher 进程级启动互斥 | 同上 |
+| launcher 启动锁 | `<launch>/held/<rid>/pid` | launcher 进程级启动互斥 | 同上 |
 | 端口注册表 | `$GODOT_MCP_HOME/godot-port-registry.json` | proxy 心跳 upsert 的端口↔proxy 注册 | flock 协议串行化 |
 
 **读降级的触发（任一命中）**：文件不存在 / JSON 解析失败 / `schema_version ≠ 3` / `state` 不在枚举内 / `editor_pid_source` 不在 `{wsl, windows, pending}` 内。降级语义统一 = NO STATE = 按冷启动处理，损坏盘面永远不会卡死分配路径。
@@ -36,14 +37,14 @@
 ### 3.1 COLD / NO STATE
 
 - **判据文件**：`<rid>.state` 不存在、`state=COLD`、或读降级（§1）。
-- **处置命令**：无——链路设计为下一次 `tools/call` 自动冷启动（SPAWN_ISSUED 事件落盘）。需手工拉起时用 `addons/godot_mcp/launch/start-godot-editor.sh`（参数见其 usage）。
+- **处置命令**：无——链路设计为下一次 `tools/call` 自动冷启动（SPAWN_ISSUED 事件落盘）。需手工拉起时用 `<launch>/start-godot-editor.sh`（参数见其 usage）。
 - **升级条件**：冷启动连续失败（调用方连续收到 `spawn_failed` 诊断、盘上转入 FAILED_CLEAN）→ §7。
 
 ### 3.2 WARMING / RECOVERING（在途态）
 
 - **判据文件**：`state` 字段 + `heartbeat_at` 新鲜度（默认 10min 阈值）+ `proxy_pid` 活性（kill-0 + `/proc/<pid>/exe` 必须为 node）。
 - **处置**：join_wait——后继 proxy 读到在途态 + 活 proxy + 新鲜心跳时加入等待，不重复拉起。操作者同样等待。
-- **升级条件**：proxy_pid 死 / 心跳停滞 → 判定 holder 死亡，进入 reclaim_dead（清残留 + 冷启动）；手工等价：`bash addons/godot_mcp/launch/reap-stale-leases.sh --dry-run` 预览后去掉 `--dry-run` 执行。
+- **升级条件**：proxy_pid 死 / 心跳停滞 → 判定 holder 死亡，进入 reclaim_dead（清残留 + 冷启动）；手工等价：`bash <launch>/reap-stale-leases.sh --dry-run` 预览后去掉 `--dry-run` 执行。
 
 ### 3.3 WARM
 
@@ -69,7 +70,7 @@
 
 | 锁族 | 路径 | 属主文件 | 判活标准 | 清扫者 |
 |---|---|---|---|---|
-| launcher 启动锁 | `addons/godot_mcp/launch/held/<rid>/` | `pid` | arbiter 标准：kill -0 成功 + `/proc/<pid>/exe` 是 node | reaper HELD 段 |
+| launcher 启动锁 | `<launch>/held/<rid>/` | `pid` | arbiter 标准：kill -0 成功 + `/proc/<pid>/exe` 是 node | reaper HELD 段 |
 | arbiter 端口锁 | `$GODOT_MCP_HOME/godot-mcp-held/<port>/` | `pid`（+`meta`） | 同上 | reaper HELD 段 |
 | held-runtime 逻辑锁 | `$GODOT_MCP_HOME/held-runtime/<rid>/` | `owner`（+`since`） | 同上 | reaper HELD 段（SEE-1370 #7 起纳入） |
 
@@ -77,15 +78,15 @@
 
 - **owner 写入是 best-effort**（写失败锁仍算持有）；缺 `owner` 的目录 proxy 侧**永不窃取**（读失败即 contention）——因此清扫策略为：缺 owner 时按 `since`（缺省回退目录 mtime）陈旧度裁决，新鲜（阈值内）视为在途获取予以保留，陈旧视为崩溃残留予以收割。阈值以命名常量定义于 reaper 脚本（在途窗为毫秒级，阈值裕度远大于此）。
 - 活锁目录**永不被删**；dry-run 只报告不动盘——唯一例外是 residue 段确有候选时追加的 would-kill 审计记录（§6.1）。
-- 手动清扫：`bash addons/godot_mcp/launch/reap-stale-leases.sh --dry-run`（预览）→ 去 `--dry-run` 执行。可用 `KOL_REAP_HELD=0` / `KOL_REAP_REGISTRY=0` 分别关闭 held/registry 两路清扫。
+- 手动清扫：`bash <launch>/reap-stale-leases.sh --dry-run`（预览）→ 去 `--dry-run` 执行。可用 `KOL_REAP_HELD=0` / `KOL_REAP_REGISTRY=0` 分别关闭 held/registry 两路清扫。
 
 ## 6. reaper 与 CLI 契约
 
 - `reap-stale-leases.sh`（默认 legacy 扫描模式）判据族：sidecar `configured_by_pid` 已死 / sidecar 的 editor pidfile 死或端口无监听 / sidecar 损坏。附加清扫：端口注册表死项 + 三族 held 锁（§5）。LIVE 模式有 3 秒 Ctrl-C 宽限窗（resident 无人值守模式跳过）。
 - **`--from-state` = 显式失败契约**：`rc=2` + stderr `unknown arg`。该模式已被否决并删除（§8），任何脚本/文档若仍引用它即为过时。
-- resident reaper：`bash addons/godot_mcp/launch/install-resident-reaper.sh install` 安装 systemd user timer（5 分钟粒度），安装后默认 dry-run，稳定后 `--enable-live`；journal 观察 `pwsh=` 行确认 PowerShell 解析状态。
+- resident reaper：`bash <launch>/install-resident-reaper.sh install` 安装 systemd user timer（5 分钟粒度），安装后默认 dry-run，稳定后 `--enable-live`；journal 观察 `pwsh=` 行确认 PowerShell 解析状态。
 - `state-cli.mjs`：bash→`.state` 的 editor_pid 回填桥（`--editor-pid <n>|pending` + `--editor-pid-source wsl|windows|pending`），exit 0/1/2。它刻意旁路状态枚举校验（回填文档可能尚无 state 字段）——**不是操作者显示工具**；查看盘面直接 `cat <rid>.state`。
-- **等待语义**：任何等待一律事件驱动——就绪握手、目标日志行出现、pipe/信号、带上限的 predicate 轮询；禁止裸 `sleep N` 当同步手段。端口就绪探针：`addons/godot_mcp/launch/mcp_ready_probe.py`（exit 0 = ready）。
+- **等待语义**：任何等待一律事件驱动——就绪握手、目标日志行出现、pipe/信号、带上限的 predicate 轮询；禁止裸 `sleep N` 当同步手段。端口就绪探针：`<launch>/mcp_ready_probe.py`（exit 0 = ready）。
 
 ### 6.1 residue 清扫：`--root`、属主索引与 kill 审计（SEE-1672）
 
@@ -129,6 +130,8 @@ residue 段逐个检查 reaper 跟踪的端口（6550–6609）。端口在监�
 | `spawn_failed` 连续、streak 耗尽 | 转入 FAILED_CLEAN + backoff（封顶 60s） | 读 `last_error`；手工清场按 §3.4。注：`spawn_failed` 是返回调用方的诊断态（含 bucket/spawnAttempts 等字段，retryable），非落盘状态；盘上序列为拉起中 → FAILED_CLEAN |
 | WARM 但心跳停滞 >10min 且 proxy 已死 | heartbeatFresh 判 stale | reaper（dry-run 预览后正式）或按 §3.2 手工回收 |
 | reaper 非零退出，stderr 是审计目录或审计文件的写入错误 | residue 段有 kill / would-kill 待记录，但审计写不出来（写不出来就不杀，§6.1） | 恢复 `$GODOT_MCP_HOME` 可写后重跑；被搁置的候选由下一次清扫重新判定 |
+| 工具调用返回 `editor warmup timed out …; please retry`，重试仍如此 | proxy 日志（`$GODOT_MCP_HOME/godot-editor/<rid>.proxy.log`）有 `Addon version gate failed — refusing readiness`：握手门禁拒绝。addon 自报的主版本不在 `SUPPORTED_ADDON_MAJOR_VERSIONS`（`server/src/connection/addon-version.ts`），或版本缺失、不可解析。server 因此不进入就绪，不报 `Connected to Godot`，proxy 要等 warmup 窗口（默认 30 秒，启动时端口未在监听则为 300 秒）走完，才以超时应答被扣住的调用——工具返回里看不到门禁文案 | 看日志里的 `reason` 与 `addonVersion`。`unsupported_major`：addon 与 server 的主版本不配，把一边对到受支持的组合（addon 随宿主的 pin 走，server 随放行走）；`missing` / `unparseable`：addon 没报出可判定的版本，查 addon 是否物化完整。对齐后下一次重试自动就绪；重启编辑器解决不了版本不配 |
+| 日志里的 `serverBuildSha` 不等于运行中那份检出的 HEAD | `server/dist` 是旧提交构建的：launcher 只在 `dist/cli.js` 不可执行时才构建，源码前进不触发重建 | 重建 `server/dist`（命令同 launcher 的构建回退：`cd server && npm ci --no-audit --no-fund && npm run build && chmod +x dist/cli.js`），再核对 `dist/build-info.json` 的 `sha` 等于 `git rev-parse HEAD`。规范检出上的重建属于放行操作，按 `docs/release-runbook.md` 执行 |
 | editor_pid 探测返回「未知」 | PowerShell 不可达（如 appendWindowsPath off） | 判活为 null ≠ 死——链路不会因此误杀活编辑器；检查 `GODOT_MCP_HOME` 与 pwsh 解析（resident journal `pwsh=` 行） |
 | 盘上出现不认识的 `state` 值 | 读降级（§1） | 惰性无害，见 §8 操作者契约——不要慌、不要误删 |
 
@@ -147,7 +150,9 @@ residue 段逐个检查 reaper 跟踪的端口（6550–6609）。端口在监�
 - [ ] 看状态：`cat $GODOT_MCP_HOME/godot-editor/<rid>.state`
 - [ ] 看审计：`tail $GODOT_MCP_HOME/godot-editor/<rid>.events.jsonl`
 - [ ] 看 residue kill 审计：`tail $GODOT_MCP_HOME/reap-residue-audit.jsonl`（字段见 §6.1）
-- [ ] 清扫预览：`bash addons/godot_mcp/launch/reap-stale-leases.sh --dry-run`
-- [ ] 停编辑器：`bash addons/godot_mcp/launch/stop-godot-editor.sh --port <port>`
-- [ ] 就绪探针：`python3 addons/godot_mcp/launch/mcp_ready_probe.py --port <port> [--check tcp|ws|ready]`（`--port` 必填；WSL 下编辑器在 Windows 侧监听，默认 127.0.0.1 不通，需 `--host <WSL 网关 IP>` 或 env `GODOT_HOST`）
+- [ ] 看构建戳：`cat <launch>/../server/dist/build-info.json`（`sha` 应等于所在检出的 HEAD，不等就是 dist 落后于源码）
+- [ ] 清扫预览：`bash <launch>/reap-stale-leases.sh --dry-run`
+- [ ] 停编辑器：`bash <launch>/stop-godot-editor.sh --port <port>`
+- [ ] 就绪探针：`python3 <launch>/mcp_ready_probe.py --port <port> [--check tcp|ws|ready]`（`--port` 必填；WSL 下编辑器在 Windows 侧监听，默认 127.0.0.1 不通，需 `--host <WSL 网关 IP>` 或 env `GODOT_HOST`）
 - [ ] 规则：不手动加 sleep 等事件；不误删未知态残留；`--from-state` 必 rc=2，引用它的文档即过时
+- [ ] 放行与回滚：`docs/release-runbook.md`、`docs/rollback-runbook.md`
