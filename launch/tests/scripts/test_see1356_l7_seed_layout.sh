@@ -41,7 +41,12 @@ make_slot() {
     # empty string as null and silently create the file.
     if (( $# >= 4 )); then managed_env="$4"; fi
     local hdir="$home/multica_workspaces/$CONTAINER/$hash"
-    mkdir -p "$hdir/workdir/KingOfLikes-Godot/launch"
+    # SEE-1677 S1: the worktree validity marker is project.godot +
+    # addons/godot_mcp/plugin.cfg (repo-root launch/ no longer qualifies).
+    local wt="$hdir/workdir/KingOfLikes-Godot"
+    mkdir -p "$wt/addons/godot_mcp"
+    printf 'config_version=5\n' > "$wt/project.godot"
+    printf '[plugin]\nname="godot-mcp"\nversion="4.1.0"\n' > "$wt/addons/godot_mcp/plugin.cfg"
     if [[ "$managed_env" != "" ]]; then
         printf '{"workspace_id": "%s", "agent_id": "%s"}' "$WSID" "$agent_id" > "$hdir/.managed_env.json"
     fi

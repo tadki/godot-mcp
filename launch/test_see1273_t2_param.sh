@@ -77,19 +77,20 @@ echo "== 5. legacy aliases still resolve =="
 [[ "$(probe '' 'kol_runtime_id_regex')" == '^[A-Za-z][A-Za-z0-9_-]*-[0-9a-f]{8,}$' ]] && ok "kol_runtime_id_regex alias" || bad "kol_runtime_id_regex alias"
 [[ "$(probe '' 'kol_derive_runtime_id Bachi "$HOME/multica_workspaces/seed-ws/5d621003/workdir/KingOfLikes-Godot"')" == "Bachi-5d621003" ]] && ok "kol_derive_runtime_id alias" || bad "kol_derive_runtime_id alias"
 
-echo "== 6. isGodotWorktree multi-location probe (proxy helper, static re-implementation) =="
-# Exercise the SAME predicate shape the proxy now uses: project.godot present,
-# and ANY of root launch/ / legacy .dev/godot-mcp/launch / addons/godot_mcp/launch.
+echo "== 6. isGodotWorktree probe (proxy helper, static re-implementation) =="
+# SEE-1677 S1: exercise the SAME predicate shape the proxy now uses —
+# project.godot present AND addons/godot_mcp/plugin.cfg present. The retired
+# repo-root launch/ and legacy .dev/godot-mcp/launch markers no longer
+# qualify; the production bindings live in the SEE-1677 truth-table harness.
 mkproj() { local d="$1"; mkdir -p "$d"; echo 'config_version=5' > "$d/project.godot"; }
 probe_iswt() { # <dir> -> 1 if worktree
     local dir="$1"
-    [[ -f "$dir/project.godot" ]] || return 1
-    { [[ -d "$dir/launch" ]] || [[ -d "$dir/.dev/godot-mcp/launch" ]] || [[ -d "$dir/addons/godot_mcp/launch" ]]; }
+    [[ -f "$dir/project.godot" && -f "$dir/addons/godot_mcp/plugin.cfg" ]]
 }
 tmp="$(mktemp -d)"
-( cd "$tmp" && mkproj root-layout && mkdir -p root-layout/launch && probe_iswt "$tmp/root-layout" ) && ok "root launch/ layout recognized" || bad "root launch/ layout"
-( cd "$tmp" && mkproj legacy-layout && mkdir -p legacy-layout/.dev/godot-mcp/launch && probe_iswt "$tmp/legacy-layout" ) && ok "legacy .dev/godot-mcp/launch layout recognized" || bad "legacy layout"
-( cd "$tmp" && mkproj submod-layout && mkdir -p submod-layout/addons/godot_mcp/launch && probe_iswt "$tmp/submod-layout" ) && ok "post-T4 addons/godot_mcp/launch layout recognized" || bad "submod layout"
+( cd "$tmp" && mkproj submod-layout && mkdir -p submod-layout/addons/godot_mcp && echo '[plugin]' > submod-layout/addons/godot_mcp/plugin.cfg && probe_iswt "$tmp/submod-layout" ) && ok "post-T4 addons/godot_mcp/plugin.cfg layout recognized" || bad "submod layout"
+( cd "$tmp" && mkproj root-launch-layout && mkdir -p root-launch-layout/launch && probe_iswt "$tmp/root-launch-layout" ) && bad "root launch/ layout must NOT qualify (S1)" || ok "root launch/ layout rejected"
+( cd "$tmp" && mkproj legacy-layout && mkdir -p legacy-layout/.dev/godot-mcp/launch && probe_iswt "$tmp/legacy-layout" ) && bad "legacy .dev/godot-mcp/launch layout must NOT qualify (S1)" || ok "legacy .dev layout rejected"
 ( cd "$tmp" && mkproj no-toolchain && probe_iswt "$tmp/no-toolchain" ) && bad "project.godot alone should NOT qualify" || ok "project.godot alone rejected"
 ( cd "$tmp" && mkdir -p unrelated && probe_iswt "$tmp/unrelated" ) && bad "no project.godot should NOT qualify" || ok "no project.godot rejected"
 rm -rf "$tmp"

@@ -208,26 +208,22 @@ async function resolveWorktreeForSpawn() {
     return null;
 }
 
-// True when `dir` is a Godot project root: has project.godot AND the
-// godot-mcp launch toolchain (proving it is the agent's KingOfLikes-Godot
-// checkout, not an unrelated Godot project).
+// True when `dir` is a Godot project root hosting the godot-mcp addon:
+// project.godot AND addons/godot_mcp/plugin.cfg (both regular files — the
+// file checks mirror the shell twin's -f tests so the two implementations
+// stay cell-identical; truth table:
+// launch/tests/scripts/test_see1677_worktree_truth_table.sh).
 //
-// §4.5.3 T2 / K3 multi-location probe — accept every real layout the toolchain
-// can run from, so worktree resolution never falls through onto the shared
-// master:
-//   (a) repo-root launch/   — standalone install / fork-as-addon at project root
-//   (b) .dev/godot-mcp/launch — legacy KOL layout (transition window)
-//   (c) addons/godot_mcp/launch — post-T4 KOL: addon+launch mounted as a
-//       submodule under <project>/addons/godot_mcp
-// Each is a separate marker; the probe is Monotone (any one suffices, none =
-// not a godot-mcp worktree).
+// SEE-1677 S1 (SEE-1675 拆库一期裁决 3 选 A): the retired markers — repo-root
+// launch/ (old layout a, standalone install) and .dev/godot-mcp/launch (old
+// layout b, legacy KOL transition window) — no longer qualify.
 async function isGodotWorktree(dir) {
     try {
-        await stat(path.join(dir, 'project.godot'));
-        const inRepo = await stat(path.join(dir, 'launch')).catch(() => null);
-        const legacy = await stat(path.join(dir, '.dev', 'godot-mcp', 'launch')).catch(() => null);
-        const submod = await stat(path.join(dir, 'addons', 'godot_mcp', 'launch')).catch(() => null);
-        return Boolean(inRepo || legacy || submod);
+        const [project, plugin] = await Promise.all([
+            stat(path.join(dir, 'project.godot')),
+            stat(path.join(dir, 'addons', 'godot_mcp', 'plugin.cfg')),
+        ]);
+        return project.isFile() && plugin.isFile();
     } catch {
         return false;
     }

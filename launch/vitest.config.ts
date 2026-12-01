@@ -168,6 +168,11 @@ try {
 //   数（拒绝期恒 0）、mktemp HOME/GODOT_MCP_HOME 沙箱、临时端口；含真实
 //   CLI 子进程 → 按串行桶纪律独占运行（owner-order：新增测试脚本入
 //   FAST_SERIAL 并同步更新计数断言）。
+//   test_see1677_worktree_truth_table.sh — SEE-1677 S1 真值表（§SPEC-004）：
+//   纯 fs 夹具（mktemp 自含沙箱）× shell/node 两实现一致性断言；无共享机器
+//   状态；同上 owner-order 纪律入串行桶。
+//   （SEE-1677 冲突恢复：两分支各加一条 FAST_SERIAL 条目，rebase 到
+//   c40ecd9 时两边都保留——见下方计数断言的合并说明。）
 const FAST_SERIAL = `
 launch/tests/scripts/see1137/test_reaper_headless_orphan_sweep.sh
 launch/tests/scripts/see1129/test_lease_lifecycle_boundary_matrix.sh
@@ -187,6 +192,7 @@ launch/tests/scripts/see1672/test_see1672_residue_owner_index.sh
 launch/tests/scripts/see1672/test_see1672_residue_audit.sh
 launch/tests/scripts/see1672/test_see1672_caller_forms.sh
 launch/tests/scripts/test_see1677_gate_refusal_proxy.mjs
+launch/tests/scripts/test_see1677_worktree_truth_table.sh
 `;
 
 // SEE-1344 ⑫ graduation notes (2, drift residual → 2): event-driven-hardened
@@ -354,10 +360,10 @@ const fastEntries = [...parse(FAST_PARALLEL_SHELL), ...parse(FAST_NODE)];
 const longEntries = parse(LONG);
 
 if (serialEntries.length !== 18) {
-  throw new Error(`fast serial bucket expects 18 entries (18 − SEE-1363's 4 event-driven graduates: 1045/990/fork_wiring → FAST_PARALLEL_SHELL, cache_closure → FAST_NODE, + SEE-1672's 3 reaper owner-index regressions, + SEE-1677's gate-refusal proxy pin), resolved ${serialEntries.length} — update the bucket in sync with the SEE-1291 graduation flow`);
+  throw new Error(`fast serial bucket expects 19 entries (18 − SEE-1363's 4 event-driven graduates: 1045/990/fork_wiring → FAST_PARALLEL_SHELL, cache_closure → FAST_NODE, + SEE-1672's 3 reaper owner-index regressions, + SEE-1677's gate-refusal proxy pin [PR #18] and worktree truth table [PR #19] — both kept in this conflict resolution), resolved ${serialEntries.length} — update the bucket in sync with the SEE-1291 graduation flow`);
 }
-if (serialEntries.length + fastEntries.length !== 103) {
-  throw new Error(`fast tier expects 103 entries (serial + parallel; SEE-1344 ⑫ graduates + SEE-1348 WP4 m4_gate_matrix/m4_editor_pid_state + WP7 m6_coldstart + F-QA-1 qa_relay_wiring + SEE-1356 l7_seed_layout/status_segments/proxy_units + D1 warm_gate fix pin + SEE-1458 deployment bootstrap layouts harness + SEE-1672 see1672 三件 + SEE-1677 gate-refusal proxy pin), resolved ${serialEntries.length + fastEntries.length} — an entry was renamed/retired; update the list in sync with the SEE-1291 graduation flow`);
+if (serialEntries.length + fastEntries.length !== 104) {
+  throw new Error(`fast tier expects 104 entries (serial + parallel; SEE-1344 ⑫ graduates + SEE-1348 WP4 m4_gate_matrix/m4_editor_pid_state + WP7 m6_coldstart + F-QA-1 qa_relay_wiring + SEE-1356 l7_seed_layout/status_segments/proxy_units + D1 warm_gate fix pin + SEE-1458 deployment bootstrap layouts harness + SEE-1672 see1672 三件 + SEE-1677's two pins: gate-refusal proxy [PR #18] and worktree truth table [PR #19], both kept in this conflict resolution), resolved ${serialEntries.length + fastEntries.length} — an entry was renamed/retired; update the list in sync with the SEE-1291 graduation flow`);
 }
 if (longEntries.length !== 8) {
   throw new Error(`long tier expects 8 entries (SEE-1344 ⑫+: e5_concurrent joins the 7), resolved ${longEntries.length}`);

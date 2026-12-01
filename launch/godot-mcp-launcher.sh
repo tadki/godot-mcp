@@ -306,13 +306,13 @@ _is_shared_master() {
     [[ "$p" == "$SHARED_MASTER_WORKTREE" || "$p" == "$SHARED_MASTER_WORKTREE"/* ]]
 }
 
-# SEE-1273 T3 / K3: shell 版三落点 worktree 判定（与 proxy isGodotWorktree
-# 同语义）——repo 根 launch/（T4 后 submodule 挂载形态）、legacy
-# .dev/godot-mcp/launch（过渡窗 KOL checkout）、addons/godot_mcp/launch。
-# registry 解析的有效性过滤必须认全部三种布局，否则切换窗解析全落空。
+# SEE-1677 S1（SEE-1675 拆库一期裁决 3 选 A）: worktree 判定收紧为
+# 「有 project.godot 且有 addons/godot_mcp/plugin.cfg」——旧 .dev 布局与
+# 仓库根 launch/ 的独立安装布局不再接受。与 proxy isGodotWorktree 同语义、
+# 两实现逐格一致（真值表: launch/tests/scripts/test_see1677_worktree_truth_table.sh）。
 _has_launch_toolchain() {
     local wt="${1%/}"
-    [[ -d "$wt/launch" || -d "$wt/.dev/godot-mcp/launch" || -d "$wt/addons/godot_mcp/launch" ]]
+    [[ -f "$wt/project.godot" && -f "$wt/addons/godot_mcp/plugin.cfg" ]]
 }
 
 # Search a candidate root: up-walk for project.godot, then one-level

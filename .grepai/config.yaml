@@ -1,0 +1,154 @@
+version: 1
+embedder:
+    provider: ollama
+    model: nomic-embed-text
+    endpoint: http://localhost:11434
+    dimensions: 768
+    parallelism: 4
+store:
+    backend: gob
+chunking:
+    size: 512
+    overlap: 50
+    # 差异 1（对照 gqt 模板）：登记 .gd 扩展名（口径参照 KOL 的
+    # .grepai/config.yaml）——本仓的 addon 侧生产源码（command_router.gd 等）
+    # 是 .gd 文件，需进入切分与索引。
+    custom_extensions:
+        - .gd
+framework_processing:
+    enabled: true
+    mode: auto
+    node_path: node
+    frameworks:
+        # 差异 2：本仓没有 Vue 前端（gqt 有），显式关闭避免无意义的框架扫描。
+        vue:
+            enabled: false
+        svelte:
+            enabled: false
+        astro:
+            enabled: false
+        solid:
+            enabled: false
+watch:
+    debounce_ms: 500
+    rpg_persist_interval_ms: 1000
+    rpg_derived_debounce_ms: 300
+    rpg_full_reconcile_interval_sec: 300
+    rpg_max_dirty_files_per_batch: 128
+search:
+    boost:
+        enabled: true
+        penalties:
+            - pattern: /tests/
+              factor: 0.5
+            - pattern: /test/
+              factor: 0.5
+            - pattern: __tests__
+              factor: 0.5
+            - pattern: _test.
+              factor: 0.5
+            - pattern: .test.
+              factor: 0.5
+            - pattern: .spec.
+              factor: 0.5
+            - pattern: test_
+              factor: 0.5
+            - pattern: /mocks/
+              factor: 0.4
+            - pattern: /mock/
+              factor: 0.4
+            - pattern: .mock.
+              factor: 0.4
+            - pattern: /fixtures/
+              factor: 0.4
+            - pattern: /testdata/
+              factor: 0.4
+            - pattern: /generated/
+              factor: 0.4
+            - pattern: .generated.
+              factor: 0.4
+            - pattern: .gen.
+              factor: 0.4
+            - pattern: .md
+              factor: 0.6
+            - pattern: /docs/
+              factor: 0.6
+        bonuses:
+            - pattern: /src/
+              factor: 1.1
+            - pattern: /lib/
+              factor: 1.1
+            - pattern: /app/
+              factor: 1.1
+    hybrid:
+        enabled: false
+        k: 60
+    dedup:
+        enabled: true
+trace:
+    mode: fast
+    enabled_languages:
+        - .go
+        - .js
+        - .ts
+        - .jsx
+        - .tsx
+        - .vue
+        - .py
+        - .php
+        - .lua
+        - .gd
+        - .c
+        - .h
+        - .cpp
+        - .hpp
+        - .cc
+        - .cxx
+        - .hxx
+        - .rs
+        - .zig
+        - .cs
+        - .java
+        - .fs
+        - .fsx
+        - .fsi
+        - .pas
+        - .dpr
+    exclude_patterns:
+        - '*_test.go'
+        - '*.spec.ts'
+        - '*.spec.js'
+        - '*.test.ts'
+        - '*.test.js'
+        - __tests__/*
+rpg:
+    enabled: true
+    feature_mode: local
+    drift_threshold: 0.35
+    max_traversal_depth: 3
+    llm_provider: ollama
+    llm_endpoint: http://192.168.1.210:11434/v1
+    llm_timeout_ms: 8000
+    feature_group_strategy: sample
+update:
+    check_on_startup: false
+ignore:
+    - .git
+    - .grepai
+    - node_modules
+    - vendor
+    - bin
+    - dist
+    # 差异 3：本仓特有目录——vitest 生成的 wrapper 与 stryker 临时目录都是
+    # gitignored 派生物，不进索引。
+    - launch/tests/.vitest-gen
+    - .stryker-tmp
+    - __pycache__
+    - .venv
+    - venv
+    - .idea
+    - .vscode
+    - target
+    - .zig-cache
+    - zig-out
+    - qdrant_storage
