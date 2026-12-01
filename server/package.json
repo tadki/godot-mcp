@@ -23,7 +23,8 @@
   "homepage": "https://github.com/tadki/godot-mcp#readme",
   "scripts": {
     "lint": "npm run lint --prefix ..",
-    "build": "tsc && npm run copy-addon",
+    "build": "npm run write-build-info && tsc && npm run copy-addon",
+    "write-build-info": "tsx scripts/write-build-info.ts",
     "copy-addon": "tsx scripts/copy-addon.ts",
     "start": "node dist/index.js",
     "cli": "node dist/cli.js",
