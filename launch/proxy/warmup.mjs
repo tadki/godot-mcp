@@ -41,21 +41,29 @@ function applyGateRefusalHold() {
     if (!(S.addonGateRefused && !S.npxCliConnected)) return false;
     if (S.pendingCalls.length > 0) {
         const d = S.addonGateDetails || {};
-        const supported = Array.isArray(d.supportedMajors) ? d.supportedMajors.join(', ') : 'unknown';
-        rejectQueue(
-            `addon version gate refused: addon ${d.addonVersion ?? 'unknown'} is not supported by server ${d.serverVersion ?? 'unknown'} (build ${d.serverBuildSha ?? 'unknown'}) — supported addon major versions: ${supported}`,
-            {
-                state: 'addon_gate_refused',
-                reason: d.reason ?? 'unsupported_major',
-                addonVersion: d.addonVersion ?? null,
-                serverVersion: d.serverVersion ?? null,
-                serverBuildSha: d.serverBuildSha ?? null,
-                supportedMajors: d.supportedMajors ?? null,
-                hint: 'Close Godot and update the addon: npx @tadki/godot-mcp --install-addon <project-path>',
-            },
-        );
+        rejectQueue(gateRefusalMessage(d), gateRefusalPayload(d));
     }
     return true;
+}
+
+// Named-gate error body for held calls: the message names the offending
+// version, the server build and the supported set; the payload carries the
+// structured fields verbatim from the CLI's gate log line.
+function gateRefusalMessage(d) {
+    const supported = Array.isArray(d.supportedMajors) ? d.supportedMajors.join(', ') : 'unknown';
+    return `addon version gate refused: addon ${d.addonVersion ?? 'unknown'} is not supported by server ${d.serverVersion ?? 'unknown'} (build ${d.serverBuildSha ?? 'unknown'}) — supported addon major versions: ${supported}`;
+}
+
+function gateRefusalPayload(d) {
+    return {
+        state: 'addon_gate_refused',
+        reason: d.reason ?? 'unsupported_major',
+        addonVersion: d.addonVersion ?? null,
+        serverVersion: d.serverVersion ?? null,
+        serverBuildSha: d.serverBuildSha ?? null,
+        supportedMajors: d.supportedMajors ?? null,
+        hint: 'Close Godot and update the addon: npx @tadki/godot-mcp --install-addon <project-path>',
+    };
 }
 
 // eslint-disable-next-line sonarjs/cognitive-complexity -- SEE-1334 baseline: legacy function, complexity gate applies to new code only (plan §5)
