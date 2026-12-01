@@ -413,6 +413,81 @@ export class GodotConnection extends EventEmitter {
     });
   }
 
+  // SEE-1677 S0: the mcp_handshake response settlement — gate first (named
+  // failure keeps the self-report readable in diagnostics but never reaches
+  // 'success'), then the compatible path (ready as usual; minor/patch-only
+  // drift keeps the version_mismatch advisory). Extracted so the pending-request
+  // callback stays at baseline complexity.
+  private consumeHandshakeResult(
+    result: unknown,
+    resolve: () => void,
+    reject: (error: Error) => void,
+    requestId: string,
+    timeoutId: NodeJS.Timeout
+  ): void {
+    const data = result as {
+      addon_version?: string;
+      godot_version?: string;
+      project_path?: string;
+      project_name?: string;
+    };
+
+    const reportedAddonVersion = typeof data.addon_version === 'string' ? data.addon_version : undefined;
+    const gate = evaluateAddonVersionGate(reportedAddonVersion);
+    if (!gate.compatible) {
+      this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'incompatible');
+      clearTimeout(timeoutId);
+      this.pendingRequests.delete(requestId);
+      reject(
+        new GodotAddonIncompatibleError(
+          gate.reason,
+          reportedAddonVersion ?? null,
+          describeAddonVersionGateFailure(gate, {
+            serverVersion: this.serverVersion,
+            serverBuildSha: getBuildSha(),
+            addonVersion: reportedAddonVersion ?? null,
+          })
+        )
+      );
+      return;
+    }
+
+    this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'success');
+
+    logger.info('Handshake complete', {
+      serverVersion: this.serverVersion,
+      addonVersion: this.handshakeResult.addonVersion,
+      serverBuildSha: getBuildSha(),
+      versionsMatch: this.versionsMatch,
+    });
+
+    if (!this.versionsMatch) {
+      this.emit('version_mismatch', {
+        serverVersion: this.serverVersion,
+        addonVersion: this.handshakeResult.addonVersion,
+        projectPath: this.handshakeResult.projectPath,
+      });
+    }
+
+    resolve();
+  }
+
+  // Normalizes the mcp_handshake wire fields into a HandshakeResult; the
+  // addon version falls back to 'unknown' exactly as the pre-S0 record did.
+  private handshakeRecordFrom(
+    data: { godot_version?: string; project_path?: string; project_name?: string },
+    reportedAddonVersion: string | undefined,
+    status: HandshakeStatus
+  ): HandshakeResult {
+    return {
+      addonVersion: reportedAddonVersion ?? 'unknown',
+      godotVersion: data.godot_version ?? 'unknown',
+      projectPath: data.project_path ?? '',
+      projectName: data.project_name ?? '',
+      handshakeStatus: status,
+    };
+  }
+
   private async performHandshake(): Promise<void> {
     const request = createRequest('mcp_handshake', {
       server_version: this.serverVersion,
@@ -433,67 +508,7 @@ export class GodotConnection extends EventEmitter {
 
       this.pendingRequests.set(request.id, {
         resolve: (result: unknown) => {
-          const data = result as {
-            addon_version?: string;
-            godot_version?: string;
-            project_path?: string;
-            project_name?: string;
-          };
-
-          const reportedAddonVersion = typeof data.addon_version === 'string' ? data.addon_version : undefined;
-          const gate = evaluateAddonVersionGate(reportedAddonVersion);
-          if (!gate.compatible) {
-            // SEE-1677 S0: gate failure keeps the addon's self-report readable
-            // in the diagnostics, but the handshake never reaches 'success'
-            // and the connection never enters ready — the rejection propagates
-            // as the named GodotAddonIncompatibleError.
-            this.handshakeResult = {
-              addonVersion: reportedAddonVersion ?? 'unknown',
-              godotVersion: data.godot_version ?? 'unknown',
-              projectPath: data.project_path ?? '',
-              projectName: data.project_name ?? '',
-              handshakeStatus: 'incompatible',
-            };
-            clearTimeout(timeoutId);
-            this.pendingRequests.delete(request.id);
-            reject(
-              new GodotAddonIncompatibleError(
-                gate.reason,
-                reportedAddonVersion ?? null,
-                describeAddonVersionGateFailure(gate, {
-                  serverVersion: this.serverVersion,
-                  serverBuildSha: getBuildSha(),
-                  addonVersion: reportedAddonVersion ?? null,
-                })
-              )
-            );
-            return;
-          }
-
-          this.handshakeResult = {
-            addonVersion: reportedAddonVersion ?? 'unknown',
-            godotVersion: data.godot_version ?? 'unknown',
-            projectPath: data.project_path ?? '',
-            projectName: data.project_name ?? '',
-            handshakeStatus: 'success',
-          };
-
-          logger.info('Handshake complete', {
-            serverVersion: this.serverVersion,
-            addonVersion: this.handshakeResult.addonVersion,
-            serverBuildSha: getBuildSha(),
-            versionsMatch: this.versionsMatch,
-          });
-
-          if (!this.versionsMatch) {
-            this.emit('version_mismatch', {
-              serverVersion: this.serverVersion,
-              addonVersion: this.handshakeResult.addonVersion,
-              projectPath: this.handshakeResult.projectPath,
-            });
-          }
-
-          resolve();
+          this.consumeHandshakeResult(result, resolve, reject, request.id, timeoutId);
         },
         reject,
         timeoutId,
