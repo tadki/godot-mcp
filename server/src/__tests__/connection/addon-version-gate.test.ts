@@ -286,4 +286,85 @@ describe('GodotConnection handshake gate (SEE-1677 S0)', () => {
       /Addon version incompatible/
     );
   });
+
+  it('persistent gate refusals escalate the reconnect delay along RECONNECT_DELAYS (§SPEC-028)', async () => {
+    const bridge = await startFakeBridge({ addon_version: '5.0.0' });
+    wss = bridge.wss;
+    connection = new GodotConnection({ host: '127.0.0.1', port: bridge.port, autoReconnect: true });
+    const delays: number[] = [];
+    connection.on('reconnecting', ({ delay }: { delay: number }) => delays.push(delay));
+
+    await connection.connect().catch(() => {});
+    // 真实时钟等待前三个重连排程：1s + 2s + 4s —— 旧实现恒停第一档（三次都
+    // 是 1000），修复后沿既有退避序列递增。
+    await waitForEvent(connection, 'reconnecting', 4000);
+    await waitForEvent(connection, 'reconnecting', 6000);
+    await waitForEvent(connection, 'reconnecting', 10000);
+    expect(delays).toEqual([1000, 2000, 4000]);
+  }, 25_000);
+
+  it('recovered addon becomes ready and a later refusal restarts the escalation', async () => {
+    let answer = '5.0.0';
+    let liveSocket: WsSocket | null = null;
+    const bridge = await startFakeBridge({ addon_version: '5.0.0' });
+    // 让桥的握手应答可变、并可在就绪后主动断开以触发下一轮重连。
+    bridge.wss.removeAllListeners('connection');
+    bridge.wss.on('connection', (socket: WsSocket) => {
+      liveSocket = socket;
+      socket.on('message', (raw) => {
+        let msg: { id: string; command: string } | undefined;
+        try {
+          msg = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        if (msg && msg.command === 'mcp_handshake') {
+          socket.send(JSON.stringify({ id: msg.id, status: 'success', result: { addon_version: answer } }));
+        }
+      });
+    });
+    wss = bridge.wss;
+    connection = new GodotConnection({ host: '127.0.0.1', port: bridge.port, autoReconnect: true });
+
+    await connection.connect().catch(() => {});
+    await waitForEvent(connection, 'reconnecting', 4000);
+
+    answer = '4.9.9';
+    await waitForEvent(connection, 'connected', 5000);
+    expect(connection.isConnected).toBe(true);
+    expect(connection.getDiagnostics().currentState).toBe('connected');
+
+    // 再次变回不兼容并由桥断开触发重连：门禁拒绝计数已因恢复兼容清零——
+    // 第一轮门禁拒绝仍落第一档（若不清零会从累计档位继续），随后递增。
+    answer = '5.0.0';
+    const delaysAfterRecovery: number[] = [];
+    connection.on('reconnecting', ({ delay }: { delay: number }) => delaysAfterRecovery.push(delay));
+    liveSocket?.close();
+    await waitForEvent(connection, 'reconnecting', 4000);
+    await waitForEvent(connection, 'reconnecting', 5000);
+    await waitForEvent(connection, 'reconnecting', 6000);
+    expect(delaysAfterRecovery).toEqual([1000, 1000, 2000]);
+  }, 30_000);
+
+  it('gate-failure logs ride the rate-limited channel, not per-reconnect error lines', async () => {
+    const { logger } = await import('../../utils/logger.js');
+    const bridge = await startFakeBridge({ addon_version: '5.0.0' });
+    wss = bridge.wss;
+    connection = new GodotConnection({ host: '127.0.0.1', port: bridge.port, autoReconnect: true });
+
+    await connection.connect().catch(() => {});
+    await waitForEvent(connection, 'reconnecting', 4000);
+    await waitForEvent(connection, 'reconnecting', 6000);
+    await waitForEvent(connection, 'reconnecting', 10000);
+
+    const rateLimitedCalls = vi.mocked(logger.warningRateLimited).mock.calls;
+    const gateRefusals = rateLimitedCalls.filter((c) => c[0] === 'addon-gate-refusal');
+    // 三次拒绝都走限流通道；限流器（logger.ts 既有机制）保证实际 stderr 行数
+    // 有上界，不随重连次数线性增长。
+    expect(gateRefusals.length).toBe(3);
+    const plainGateErrors = vi.mocked(logger.error).mock.calls.filter(
+      (c) => typeof c[0] === 'string' && c[0].includes('Addon version gate')
+    );
+    expect(plainGateErrors.length).toBe(0);
+  }, 25_000);
 });
