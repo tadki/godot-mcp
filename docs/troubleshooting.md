@@ -57,6 +57,7 @@ How the refusal shows up:
 
 - Server log: `[godot-mcp] [warning] Addon version gate failed — refusing readiness {"reason": "unsupported_major", "addonVersion": "5.0.0", ...}`. The `reason` is `unsupported_major`, `missing`, or `unparseable`.
 - A tool call that reaches the server fails with `Status: Addon version incompatible with this server`. Its `Details:` line names the addon version, the server version and build, and the supported majors — read it to see which side is off.
+- Behind the launch control plane's proxy (`launch/godot-mcp-proxy.mjs`), the call fails just as promptly with `addon version gate refused: …`; its `data` carries the same facts as fields (`reason`, `addonVersion`, `serverVersion`, `serverBuildSha`, `supportedMajors`).
 
 To update the addon in your project:
 
