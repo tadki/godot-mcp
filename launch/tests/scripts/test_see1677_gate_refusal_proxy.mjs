@@ -16,6 +16,8 @@
 //     CLI spawn count stays 1) while the refusal persists;
 //   - once the bridge reports a supported major, the next call is forwarded
 //     within 5s and the CLI spawn count is STILL 1 (no restart needed);
+//   - a later bridge outage after the recovery must not resurrect the stale
+//     refusal flag: calls inside the disconnected window carry no gate text;
 //   - the same-major control path forwards as before (no behavior change).
 //
 // Run: node launch/tests/scripts/test_see1677_gate_refusal_proxy.mjs
@@ -104,8 +106,18 @@ function markCount(marksDir, name) {
     return raw.length === 0 ? 0 : raw.split('\n').length;
 }
 
-function startProxy({ bridgePort, sandboxDir, marksDir }) {
+function startProxy({ bridgePort, sandboxDir, marksDir, warmLane = false }) {
     const stderrChunks = [];
+    // warmLane: run the NPX/warm lane instead of the fork lane — the
+    // GODOT_MCP_GODOT_MCP_CMD resolver override points at the SAME fork CLI
+    // (spawned as `node <path>`, so cliConnectSignalExpected stays true and
+    // the flush still keys on 'Connected to Godot'), FORK_CLI is left unset
+    // so the warm-wait branch (the npx-lane T2 gate) is traversed, and
+    // KOL_WS_PROBE_DISABLE=1 selects the raw-TCP probe seam (the fake bridge
+    // only binds a TCP port) so S.warm goes true deterministically.
+    const laneEnv = warmLane
+        ? { GODOT_MCP_GODOT_MCP_CMD: FORK_CLI, KOL_WS_PROBE_DISABLE: '1' }
+        : { GODOT_MCP_FORK_CLI: FORK_CLI };
     const proxy = spawn('node', [PROXY], {
         cwd: REPO,
         env: {
@@ -115,7 +127,7 @@ function startProxy({ bridgePort, sandboxDir, marksDir }) {
             KOL_PORT_REGISTRY_PATH_OVERRIDE: path.join(sandboxDir, '.multica', 'godot-port-registry.json'),
             GODOT_PORT: String(bridgePort),
             GODOT_HOST: '127.0.0.1',
-            GODOT_MCP_FORK_CLI: FORK_CLI,
+            ...laneEnv,
             GODOT_MCP_VERBOSE: '1', // proxy-side DEBUG lines (CLI spawn pid counter)
             KOL_WARMUP_TIMEOUT_MS: String(WARMUP_MS),
             KOL_HOT_WARMUP_TIMEOUT_MS: String(WARMUP_MS),
@@ -248,6 +260,21 @@ test('§SPEC-032: gate refusal through the real proxy — named, fast, no recove
         assert.equal(call1.error.data?.state, 'addon_gate_refused');
         assert.equal(call1.error.data?.reason, 'unsupported_major');
         assert.equal(call1.error.data?.addonVersion, '5.0.0');
+        // §SPEC-032 hardener: the payload carries the CLI's full named details —
+        // every structured field the entry-layer gate log line provides must
+        // survive into the MCP error (a dropped field or a details-capture
+        // regression must go red here, not just in the message text).
+        assert.equal(call1.error.data?.serverVersion, '4.1.0');
+        assert.ok(
+            typeof call1.error.data?.serverBuildSha === 'string' && call1.error.data.serverBuildSha.length > 0,
+            `serverBuildSha must be a non-empty string, got: ${JSON.stringify(call1.error.data?.serverBuildSha)}`
+        );
+        assert.deepEqual(call1.error.data?.supportedMajors, [4]);
+        // §SPEC-032 keeps the CLI's gate log lines on stderr (the proxy's
+        // recognition source): both the connection-layer and the entry-layer
+        // line must be present during the refusal window.
+        assert.ok(stderrText().includes('Addon version gate failed'), 'connection-layer gate log line missing');
+        assert.ok(stderrText().includes('Addon incompatible'), 'entry-layer gate log line missing');
 
         // B. subsequent calls fail the same fast way (no per-call warmup wait).
         const t1 = Date.now();
@@ -295,6 +322,24 @@ test('§SPEC-032: gate refusal through the real proxy — named, fast, no recove
         // evidence here (a WARM_FLUSH only fires for a queued first call).
         assert.ok(stderrText().includes('forwarded to npx stdin'), 'recovery call was never forwarded to the CLI');
         assert.equal(cliSpawnCount(), 1, 'recovery must not respawn the CLI');
+
+        // E. a later bridge outage must NOT resurrect the stale refusal flag:
+        // the flag is cleared by the 'Connected to Godot' line itself, so a
+        // disconnect AFTER a recovery leaves it down and calls made inside
+        // the disconnected window must answer without any gate text (they
+        // flush on the CLI's own ~1s reconnect). With the clearing lines
+        // removed the stale flag re-arms the hold the moment the CLI drops,
+        // and the held call comes back as a spurious gate refusal.
+        for (const client of bridge.wss.clients) client.terminate();
+        await waitFor(() => stderrText().includes('Disconnected from Godot'), 10000, 'CLI observed the dropped WS');
+        const t3 = Date.now();
+        const call5 = await rpc('tools/call', { name: 'godot_runtime_state', arguments: {} }, 10000);
+        assert.ok(
+            !JSON.stringify(call5).includes('addon version gate refused'),
+            `a later disconnect resurrected the stale gate refusal: ${JSON.stringify(call5).slice(0, 200)}`
+        );
+        assert.ok(Date.now() - t3 <= 10_000, `post-disconnect call never resolved (${Date.now() - t3}ms)`);
+        assert.equal(cliSpawnCount(), 1, 'the WS drop must not respawn the CLI');
     } finally {
         clearInterval(watchCliPids);
         await teardownProxy(proxy, cliPids);
@@ -332,6 +377,52 @@ test('§SPEC-032 control: same major forwards as before (no behavior change)', {
         assert.ok(!JSON.stringify(call).includes('addon version gate refused'), 'control path must stay ungated');
         assert.ok(stderrText().includes('WARM_FLUSH'), 'control path never opened the release gate');
         assert.equal(cliSpawnCount(), 1);
+    } finally {
+        await teardownProxy(proxy, cliPids);
+        await bridge.close();
+        rmSync(sandboxDir, { recursive: true, force: true });
+    }
+});
+
+// Warm-lane face (hardener §SPEC-008): the fork-lane scenario above only
+// exercises the SEE-1338 common-block T2 gate; the warm-wait branch (the
+// npx-lane T2 gate) carries the SAME hold and is production-reachable whenever
+// the editor is warm (real editor start). This scenario drives the refusal
+// through the warm lane so the hold's drain at that call site is pinned too:
+// the first held call must still return the named error within budget (the
+// warm-wait branch's hold drains it every tick), and no CLI/editor restart
+// may happen.
+test('§SPEC-032 warm lane: gate refusal through the npx lane answers named and fast', { timeout: 60_000 }, async () => {
+    const sandboxDir = mkdtempSync(path.join(tmpdir(), 'see1677-warmlane-home-'));
+    const marksDir = path.join(sandboxDir, 'marks');
+    mkdirSync(marksDir, { recursive: true });
+    mkdirSync(path.join(sandboxDir, '.multica'), { recursive: true });
+
+    const bridge = new FakeBridge('5.0.0');
+    await bridge.ready;
+
+    const { proxy, rpc, cliSpawnCount } = startProxy({ bridgePort: bridge.port, sandboxDir, marksDir, warmLane: true });
+    const cliPids = [];
+    try {
+        await rpc('initialize', {
+            protocolVersion: '2024-11-05', capabilities: {},
+            clientInfo: { name: 'see1677', version: '0' },
+        });
+
+        const t0 = Date.now();
+        const call1 = await rpc('tools/call', { name: 'godot_runtime_state', arguments: {} });
+        assert.ok(Date.now() - t0 <= BUDGET_MS, `warm-lane first call took ${Date.now() - t0}ms (> ${BUDGET_MS}ms)`);
+        assert.match(String(call1.error?.message), /addon version gate refused/);
+        assert.equal(call1.error.data?.state, 'addon_gate_refused');
+        assert.equal(call1.error.data?.addonVersion, '5.0.0');
+
+        const t1 = Date.now();
+        const call2 = await rpc('tools/call', { name: 'godot_runtime_state', arguments: {} });
+        assert.ok(Date.now() - t1 <= BUDGET_MS, 'warm-lane second call exceeded 5s');
+        assert.match(String(call2.error?.message), /addon version gate refused/);
+
+        assert.equal(cliSpawnCount(), 1, 'warm-lane refusal must not respawn the CLI');
+        assert.equal(markCount(marksDir, 'start'), 0, 'warm-lane refusal must not start the editor');
     } finally {
         await teardownProxy(proxy, cliPids);
         await bridge.close();
