@@ -22,6 +22,9 @@ func mcp_handshake(params: Dictionary) -> Dictionary:
 	return _success(
 		{
 			"addon_version": _get_addon_version(),
+			# SEE-1694 §SPEC-102: self-report the handshake protocol so the
+			# server can gate on it alongside the plugin.cfg major version.
+			"protocol": MCPConstants.PROTOCOL_VERSION,
 			"godot_version": Engine.get_version_info()["string"],
 			"project_path": ProjectSettings.globalize_path("res://"),
 			"project_name": ProjectSettings.get_setting("application/config/name", ""),

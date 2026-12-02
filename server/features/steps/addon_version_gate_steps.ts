@@ -65,6 +65,14 @@ Given('a fake godot bridge answering addon_version {string}', async function (ve
     await startBridge(this as World, { addon_version: version });
 });
 
+Given('a fake godot bridge answering addon_version {string} and protocol {int}', async function (version: string, protocol: number) {
+    await startBridge(this as World, { addon_version: version, protocol });
+});
+
+Given('a fake godot bridge answering addon_version {string} and protocol {string}', async function (version: string, protocol: string) {
+    await startBridge(this as World, { addon_version: version, protocol });
+});
+
 Given('a fake godot bridge answering without addon_version', async function () {
     await startBridge(this as World, { godot_version: '4.6.2' });
 });

@@ -30,6 +30,30 @@ Feature: 握手具名门禁（SEE-1677 S0）
     Then the connect attempt fails named "GodotAddonIncompatibleError" with reason "unparseable"
     And the connection never became ready
 
+  Scenario: protocol 缺失按 1 处理 → 照常就绪（在役 addon 零破坏，SEE-1694 §SPEC-102）
+    Given a fake godot bridge answering addon_version "4.1.0"
+    When the server connects
+    Then the connection is ready
+    And a "connected" event was emitted
+
+  Scenario: protocol 等于 1 → 照常就绪
+    Given a fake godot bridge answering addon_version "4.1.0" and protocol 1
+    When the server connects
+    Then the connection is ready
+    And a "connected" event was emitted
+
+  Scenario: protocol 2 → 具名失败且不进入就绪
+    Given a fake godot bridge answering addon_version "4.1.0" and protocol 2
+    When the server connects
+    Then the connect attempt fails named "GodotAddonIncompatibleError" with reason "unsupported_protocol"
+    And the connection never became ready
+
+  Scenario: protocol 不可解析 → 具名失败且不进入就绪
+    Given a fake godot bridge answering addon_version "4.1.0" and protocol "garbage"
+    When the server connects
+    Then the connect attempt fails named "GodotAddonIncompatibleError" with reason "unparseable_protocol"
+    And the connection never became ready
+
   Scenario: 构建戳在连接诊断回显
     Given a fake godot bridge answering addon_version "4.1.0"
     When the server connects

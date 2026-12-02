@@ -47,3 +47,45 @@ export function describeAddonVersionGateFailure(
       return `Addon major version ${gate.addonMajor} is not supported by this server (addon "${context.addonVersion ?? ''}", server ${context.serverVersion}, build ${context.serverBuildSha}) — supported addon major versions: ${supported}`;
   }
 }
+
+// SEE-1694 §SPEC-102: the addon self-reports the handshake protocol number in
+// the mcp_handshake response; the first release carrying the field reports 1.
+// A response WITHOUT the field is treated as protocol 1 so every in-service
+// addon (pre-protocol builds) stays compatible; only a present but
+// non-integer value, or one outside the support set, is a named failure. The
+// plugin.cfg major gate above is unchanged and still decides first.
+export const SUPPORTED_ADDON_PROTOCOL_VERSIONS: readonly number[] = [1];
+
+export type AddonProtocolGateFailure = 'unparseable_protocol' | 'unsupported_protocol';
+
+export type AddonProtocolGate =
+  | { compatible: true; protocol: number }
+  | { compatible: false; reason: AddonProtocolGateFailure; protocol: number | null };
+
+export function evaluateAddonProtocolGate(protocol: unknown): AddonProtocolGate {
+  if (protocol === undefined || protocol === null) {
+    return { compatible: true, protocol: 1 };
+  }
+  // The typeof clause is runtime-subsumed by Number.isInteger, but it is the
+  // TS narrowing guard (unknown → number); removing it breaks tsc.
+  if (typeof protocol !== 'number' || !Number.isInteger(protocol)) {
+    return { compatible: false, reason: 'unparseable_protocol', protocol: null };
+  }
+  if (!SUPPORTED_ADDON_PROTOCOL_VERSIONS.includes(protocol)) {
+    return { compatible: false, reason: 'unsupported_protocol', protocol };
+  }
+  return { compatible: true, protocol };
+}
+
+export function describeAddonProtocolGateFailure(
+  gate: Extract<AddonProtocolGate, { compatible: false }>,
+  context: { serverVersion: string; serverBuildSha: string; protocol: unknown }
+): string {
+  const supported = SUPPORTED_ADDON_PROTOCOL_VERSIONS.join(', ');
+  switch (gate.reason) {
+    case 'unparseable_protocol':
+      return `Addon reported an unparseable protocol value "${String(context.protocol)}" in the mcp_handshake response — server ${context.serverVersion} (build ${context.serverBuildSha}) supports handshake protocol versions: ${supported}`;
+    case 'unsupported_protocol':
+      return `Addon handshake protocol ${gate.protocol} is not supported by this server (server ${context.serverVersion}, build ${context.serverBuildSha}) — supported handshake protocol versions: ${supported}`;
+  }
+}
