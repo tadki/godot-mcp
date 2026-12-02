@@ -34,7 +34,7 @@
     "     separator is unobservable while the set is the pinned single-element",
     "     [1] (no separator ever renders); any future multi-entry set makes",
     "     it live and the exact-message assertions then pin it.",
-    "  addon-version.ts:69:7 ConditionalExpression (typeof protocol !==",
+    "  addon-version.ts:71:7 ConditionalExpression (typeof protocol !==",
     "     'number') → false — runtime-equivalent: typeof t !== 'number'",
     "     implies !Number.isInteger(t), so the following guard alone yields",
     "     identical verdicts for every input. The clause is nevertheless",
