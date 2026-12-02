@@ -1,0 +1,21 @@
+{
+  "slice_schema": 1,
+  "comment": "SEE-1694 §SPEC-101: single machine-readable source of truth for the addons/godot_mcp slice. parts are top-level files/dirs of the addon body; a consumer materializes the slice from an upstream commit by taking every tracked file equal to a part or under a part directory, skipping any first-level child directory named in excluded_child_dirs. Consumers: server/scripts/copy-addon.ts (release build) and the KOL-side vendor tooling, which reads this file from the pinned upstream commit.",
+  "addon_dir_name": "addons/godot_mcp",
+  "parts": [
+    "command_router.gd",
+    "command_router.gd.uid",
+    "commands",
+    "core",
+    "game_bridge",
+    "ui",
+    "lease_controller.gd",
+    "lease_controller.gd.uid",
+    "plugin.cfg",
+    "plugin.gd",
+    "plugin.gd.uid",
+    "websocket_server.gd",
+    "websocket_server.gd.uid"
+  ],
+  "excluded_child_dirs": ["test"]
+}
