@@ -1,34 +1,48 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { resolve, relative } from 'node:path';
 
 const repoRoot = resolve(__dirname, '..', '..', '..', '..');
+const fixtureRoot = resolve(repoRoot, 'tests', 'gd');
 
-// SEE-1694 返修: every .gd production source mirrored into the tests/gd GUT
-// fixture must stay byte-identical to its original — gqt mutation resolves
-// its targets against the fixture project root, so a drifted copy makes the
-// fixture describe code the production tree does not contain (first-round
-// review found exactly this). This guard fails naming the drifted files.
-const FIXTURE_MIRRORS: Array<{ fixture: string; production: string }> = [
-  { fixture: 'commands/system_commands.gd', production: 'commands/system_commands.gd' },
-  { fixture: 'core/base_command.gd', production: 'core/base_command.gd' },
-  { fixture: 'core/mcp_constants.gd', production: 'core/mcp_constants.gd' },
-  { fixture: 'core/mcp_log.gd', production: 'core/mcp_log.gd' },
-  { fixture: 'core/mcp_utils.gd', production: 'core/mcp_utils.gd' },
-  { fixture: 'game_bridge/mcp_qa.gd', production: 'game_bridge/mcp_qa.gd' },
-  { fixture: 'game_bridge/mcp_runtime_state_sampler.gd', production: 'game_bridge/mcp_runtime_state_sampler.gd' },
-];
+// SEE-1694 §SPEC-106: gqt mutation resolves its targets against the tests/gd
+// GUT fixture project, so every .gd the fixture mirrors from production must
+// stay byte-identical to its source — a drifted copy makes the fixture
+// describe code the production tree does not contain. The mirror set is
+// enumerated from the tree instead of a hand-kept list: a fixture .gd is a
+// mirror when a production file exists at the same relative path, so a newly
+// added mirror is guarded without editing this file. Non-mirrors (the vendored
+// GUT addon, the fixture-local GUT suites) have no production counterpart and
+// are skipped. Failures name the drifted files.
+function collectGdFiles(dir: string): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      found.push(...collectGdFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.gd')) {
+      found.push(full);
+    }
+  }
+  return found;
+}
 
 describe('tests/gd fixture mirrors (production-source drift guard)', () => {
   it('every fixture mirror is byte-identical to its production source', () => {
-    const drifted: string[] = [];
-    for (const { fixture, production } of FIXTURE_MIRRORS) {
-      const fixtureBytes = readFileSync(resolve(repoRoot, 'tests', 'gd', fixture));
-      const productionBytes = readFileSync(resolve(repoRoot, production));
-      if (!fixtureBytes.equals(productionBytes)) {
-        drifted.push(`tests/gd/${fixture} != ${production}`);
-      }
-    }
+    const mirrors = collectGdFiles(fixtureRoot)
+      .map((fixture) => {
+        const rel = relative(fixtureRoot, fixture);
+        return { rel, fixture, production: resolve(repoRoot, rel) };
+      })
+      .filter(({ production }) => existsSync(production));
+
+    // A broken enumeration must not make the guard pass vacuously.
+    expect(mirrors.length).toBeGreaterThan(0);
+
+    const drifted = mirrors
+      .filter(({ fixture, production }) => !readFileSync(fixture).equals(readFileSync(production)))
+      .map(({ rel }) => `tests/gd/${rel} != ${rel}`);
+
     expect(drifted).toEqual([]);
   });
 });
