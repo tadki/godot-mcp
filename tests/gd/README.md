@@ -9,10 +9,11 @@ surface (mcp_qa.gd, mcp_runtime_state_sampler.gd). `gqt mutation` /
 - `game_bridge/` — SYMLINK-JUNCTION-FREE copies are NOT used: tests load the
   production sources via `../game_bridge` relative preload (no duplication —
   the single source of truth stays in game_bridge/).
-- `tests/gut/` — GUT suites.
+- `tests/logic/` — logic GUT suites used by mutation runs.
+- `tests/dispatch/` — dispatch/send-leg GUT suite used by full coverage runs.
 
 Run (one line):
   gqt mutation game_bridge/mcp_qa.gd game_bridge/mcp_runtime_state_sampler.gd \
-      --project-root tests/gd --tests res://tests/gut
+      --project-root tests/gd --tests res://tests/logic
 
 The .godot cache inside this dir is gitignored (generated on first import).
