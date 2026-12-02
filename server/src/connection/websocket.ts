@@ -277,7 +277,7 @@ export class GodotConnection extends EventEmitter {
               this.addonGateRejectionCount - 1,
               RECONNECT_DELAYS.length - 1
             );
-            logger.warningRateLimited('addon-gate-refusal', 'Addon version gate failed — refusing readiness', {
+            logger.warningRateLimited('addon-gate-refusal', `Addon ${error.reason === 'unparseable_protocol' || error.reason === 'unsupported_protocol' ? 'protocol' : 'version'} gate failed — refusing readiness`, {
               reason: error.reason,
               addonVersion: error.addonVersion,
               error: errorMessage,
