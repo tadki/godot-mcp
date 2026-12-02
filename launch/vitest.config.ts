@@ -359,7 +359,7 @@ const serialEntries = parse(FAST_SERIAL);
 const fastEntries = [...parse(FAST_PARALLEL_SHELL), ...parse(FAST_NODE)];
 const longEntries = parse(LONG);
 
-if (serialEntries.length !== 18) {
+if (serialEntries.length !== 19) {
   throw new Error(`fast serial bucket expects 19 entries (18 − SEE-1363's 4 event-driven graduates: 1045/990/fork_wiring → FAST_PARALLEL_SHELL, cache_closure → FAST_NODE, + SEE-1672's 3 reaper owner-index regressions, + SEE-1677's gate-refusal proxy pin [PR #18] and worktree truth table [PR #19] — both kept in this conflict resolution), resolved ${serialEntries.length} — update the bucket in sync with the SEE-1291 graduation flow`);
 }
 if (serialEntries.length + fastEntries.length !== 104) {
