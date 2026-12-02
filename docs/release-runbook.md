@@ -12,7 +12,7 @@
 | `release` | 放行分支。规范检出跟踪它，所以它是主干改动进入生产的唯一通道 |
 | 放行 | 把 `release` 快进到 `main` 上的某个提交。只能按 `main` 的历史前缀整段放行，不能跳过中间的提交 |
 | 构建戳 | `server/dist/build-info.json` 的 `sha`：这份 dist 构建时所在检出的 HEAD |
-| 在役 addon | 宿主工程当前钉住的那份 addon（宿主的 `addons/godot_mcp` 指向的提交，版本见其 `plugin.cfg`）。握手门禁要求 server 的支持集合覆盖它的主版本 |
+| 在役 addon | KOL 树内 `addons/godot_mcp/` 的 vendored 切片（版本见其 `plugin.cfg`，上游提交与逐文件哈希见 `addons/godot_mcp.vendor.json`）。握手门禁要求 server 的支持集合覆盖它的主版本 |
 
 ## 2. 放行前检查
 
@@ -29,17 +29,16 @@
 
 ### 2.1 支持集合核对（每次放行必做）
 
-握手门禁按 addon 自报的主版本把关，规则见 `docs/architecture.md` 的 Version gate。server 与 addon 各走各的通道：server 随放行进入生产，addon 随宿主工程的 pin 走，两边可能不同步。所以放行前确认「要放行的 server」认得「在役的 addon」：
+握手门禁按 addon 自报的主版本把关，规则见 `docs/architecture.md` 的 Version gate。server 与 addon 各走各的通道：server 随放行进入生产，addon 由 KOL 的 vendor PR 更新，两边可能不同步。所以放行前确认「要放行的 server」认得「在役的 addon」：
 
 ```bash
 target=<target>
 host=<宿主服务检出>                       # 宿主工程的服务检出
-addon_sha="$(git -C "$host" rev-parse HEAD:addons/godot_mcp)"                                    # 宿主钉住的 addon 提交
-git -C ~/tools/godot-mcp show "${addon_sha}:plugin.cfg" | sed -n 's/^version="\([0-9]*\)\..*/\1/p'   # 在役 addon 的主版本
+sed -n 's/^version="\([0-9]*\)\..*/\1/p' "$host/addons/godot_mcp/plugin.cfg"   # 在役 addon 的主版本
 git -C ~/tools/godot-mcp show "${target}:server/src/connection/addon-version.ts" | grep 'export const SUPPORTED_ADDON_MAJOR_VERSIONS'
 ```
 
-`sed` 那一行输出的数字（在役 addon 的主版本）要落在最后一行命令列出的集合里，才继续。不在就停，二选一：先让宿主把 addon 前移到受支持的主版本；或先合入一个扩大支持集合的 PR，再放行。扩大支持集合是兼容性声明，须先对那个主版本的 addon 验过。
+`sed` 那一行输出的数字（在役 addon 的主版本）要落在最后一行命令列出的集合里，才继续。不在就停，二选一：先让宿主通过 `.dev/scripts/vendor_godot_mcp.py sync --commit <sha>` 生成并合入 addon vendor PR，把在役 addon 更新到受支持的主版本；或先合入一个扩大支持集合的 PR，再放行。扩大支持集合是兼容性声明，须先对那个主版本的 addon 验过。
 
 升级主版本时这一步不能省：`release` 快进的区间里只要有版本号或支持集合的变动，支持集合就必须在版本提交进入 `release` 之前已覆盖在役 addon 的主版本。看区间里有没有这类变动（首次放行没有上一放行点，做上面的核对即可）：
 
@@ -55,7 +54,7 @@ git -C ~/tools/godot-mcp diff --stat origin/release <target> -- plugin.cfg serve
 git -C ~/tools/godot-mcp push origin <target>:refs/heads/release
 ```
 
-只做快进推送：`release` 不存在时创建它，存在时必须能快进，否则 git 会拒绝。被拒就回到 §2 第 2 项重新核对，不要加 `--force`。宿主工程不需要任何动作，addon 仍由它的 pin 钉住。首次放行时规范检出要到 §3.2 才建立，这一步在任一已 fetch 的检出里执行。
+只做快进推送：`release` 不存在时创建它，存在时必须能快进，否则 git 会拒绝。被拒就回到 §2 第 2 项重新核对，不要加 `--force`。宿主工程不需要随这次放行动作；addon 仍由 KOL 树内的 vendored 切片与 `addons/godot_mcp.vendor.json` 钉住。首次放行时规范检出要到 §3.2 才建立，这一步在任一已 fetch 的检出里执行。
 
 ### 3.2 等规范检出同步到 `release` 头
 
@@ -117,5 +116,5 @@ YYYY-MM-DD HH:mm +08:00｜<执行者>：放行 release → <SHA 前 7 位>；规
 ## 4. 放行之后
 
 - **生效方式**：平台注册在会话启动时注入，在役的 proxy 进程继续跑旧代码直到自然退出，新会话用新代码。放行不需要重启任何服务。
-- **addon 不随放行走**：addon（`.gd`）的修复仍走 godot-mcp 的 PR 加宿主工程 pin 前移，放行只管控制面。
+- **addon 不随放行走**：addon（`.gd` 等切片文件）的修复先合入 godot-mcp，再由 KOL 的 `.dev/scripts/vendor_godot_mcp.py sync --commit <sha>` 重新生成切片与 `addons/godot_mcp.vendor.json`，经 KOL vendor PR 的 `check`、`verify` 与审批进入宿主。放行只管控制面；vendor PR 也不推进 `release`。
 - **放行的内容有问题**：回退 PR 合入 `main`、Owner 终批后再次放行。`release` 不回退：不 force-push，也不在规范检出里手工 `reset`——同步进程的一个周期就会把它拉回 `release` 头。等不及回退 PR 时，用旧的平台条目换回去（`docs/rollback-runbook.md` §2），代价是整段控制面退回拆库之前。
