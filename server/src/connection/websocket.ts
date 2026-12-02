@@ -11,7 +11,9 @@ import {
 import { getServerVersion, getBuildSha } from '../version.js';
 import {
   SUPPORTED_ADDON_MAJOR_VERSIONS,
+  describeAddonProtocolGateFailure,
   describeAddonVersionGateFailure,
+  evaluateAddonProtocolGate,
   evaluateAddonVersionGate,
 } from './addon-version.js';
 import { logger } from '../utils/logger.js';
@@ -67,6 +69,10 @@ export type HandshakeStatus = 'pending' | 'success' | 'failed' | 'timeout' | 'in
 
 export interface HandshakeResult {
   addonVersion: string;
+  // SEE-1694 §SPEC-102: handshake protocol self-report. null = no decodable
+  // value (absent field resolves to 1 at gate time; a timeout never settles
+  // one).
+  protocol: number | null;
   godotVersion: string;
   projectPath: string;
   projectName: string;
@@ -442,15 +448,22 @@ export class GodotConnection extends EventEmitter {
   ): void {
     const data = result as {
       addon_version?: string;
+      protocol?: unknown;
       godot_version?: string;
       project_path?: string;
       project_name?: string;
     };
 
     const reportedAddonVersion = typeof data.addon_version === 'string' ? data.addon_version : undefined;
+    const protocolGate = evaluateAddonProtocolGate(data.protocol);
     const gate = evaluateAddonVersionGate(reportedAddonVersion);
     if (!gate.compatible) {
-      this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'incompatible');
+      this.handshakeResult = this.handshakeRecordFrom(
+        data,
+        reportedAddonVersion,
+        'incompatible',
+        protocolGate.compatible ? protocolGate.protocol : null
+      );
       clearTimeout(timeoutId);
       this.pendingRequests.delete(requestId);
       reject(
@@ -467,7 +480,27 @@ export class GodotConnection extends EventEmitter {
       return;
     }
 
-    this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'success');
+    // SEE-1694 §SPEC-102: protocol gate runs after the unchanged major gate;
+    // both named failures keep the connection out of ready.
+    if (!protocolGate.compatible) {
+      this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'incompatible', protocolGate.protocol);
+      clearTimeout(timeoutId);
+      this.pendingRequests.delete(requestId);
+      reject(
+        new GodotAddonIncompatibleError(
+          protocolGate.reason,
+          reportedAddonVersion ?? null,
+          describeAddonProtocolGateFailure(protocolGate, {
+            serverVersion: this.serverVersion,
+            serverBuildSha: getBuildSha(),
+            protocol: data.protocol,
+          })
+        )
+      );
+      return;
+    }
+
+    this.handshakeResult = this.handshakeRecordFrom(data, reportedAddonVersion, 'success', protocolGate.protocol);
     // SEE-1677 §SPEC-028: the addon recovered to a compatible major — clear
     // the refusal counter so a later incompatibility escalates from the first
     // backoff slot again.
@@ -493,13 +526,16 @@ export class GodotConnection extends EventEmitter {
 
   // Normalizes the mcp_handshake wire fields into a HandshakeResult; the
   // addon version falls back to 'unknown' exactly as the pre-S0 record did.
+  // protocol is the gate-settled value (1 when the field was absent).
   private handshakeRecordFrom(
     data: { godot_version?: string; project_path?: string; project_name?: string },
     reportedAddonVersion: string | undefined,
-    status: HandshakeStatus
+    status: HandshakeStatus,
+    protocol: number | null
   ): HandshakeResult {
     return {
       addonVersion: reportedAddonVersion ?? 'unknown',
+      protocol,
       godotVersion: data.godot_version ?? 'unknown',
       projectPath: data.project_path ?? '',
       projectName: data.project_name ?? '',
@@ -517,6 +553,7 @@ export class GodotConnection extends EventEmitter {
         this.pendingRequests.delete(request.id);
         this.handshakeResult = {
           addonVersion: 'unknown',
+          protocol: null,
           godotVersion: 'unknown',
           projectPath: '',
           projectName: '',
