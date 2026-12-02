@@ -48,10 +48,12 @@ Every connection opens with an `mcp_handshake` in which the addon reports its `p
 | A supported major (minor and patch may differ) | Ready as usual. A minor/patch difference only raises the `version_mismatch` advisory. |
 | An unsupported major, no version at all, or a version that doesn't start with `<digits>.` | **Named failure**: `GodotAddonIncompatibleError` with reason `unsupported_major`, `missing`, or `unparseable`. The connection never becomes ready, and the server keeps retrying on the backoff ladder above (capped at 30s, rate-limited in the log). |
 
-What the caller sees depends on the path:
+What the caller sees depends on the path, and both name the gate:
 
 - **Straight to the server**, a tool call fails with the named diagnostic `Addon version incompatible with this server`; its `Details:` line carries the reason, both versions, and the supported majors.
-- **Through the launch control plane's proxy** (`launch/godot-mcp-proxy.mjs`), this currently surfaces as a warmup timeout instead — `editor warmup timed out …; please retry`. With the fork CLI in use, the proxy releases held calls only after the server reports `Connected to Godot`, and a refused handshake never gets that far. The refusal itself is in the log as `[godot-mcp] [warning] Addon version gate failed — refusing readiness`, so when calls time out that way, read the cause from the log (`docs/godot-mcp-runbook.md` §7).
+- **Through the launch control plane's proxy** (`launch/godot-mcp-proxy.mjs`), the call fails right away with `addon version gate refused: addon <version> is not supported by server <version> (build <sha>) — supported addon major versions: …`, and the error's `data` carries the same facts as fields (`reason`, `addonVersion`, `serverVersion`, `serverBuildSha`, `supportedMajors`). The proxy recognises the refusal from the server's gate log lines, so a refused handshake is never treated as a slow editor: held and newly arriving calls get that error without waiting for a warmup window, and while the refusal stands the proxy does not enter RECOVERING — it neither restarts the server process nor stops or restarts the editor, since a restart cannot change the verdict. Once the server reports `Connected to Godot` (the addon or the server is back on a supported pair), the next call is forwarded normally; the only wait is the server's reconnect backoff, and nothing needs a restart.
+
+One gap remains: if the proxy entered RECOVERING for some other reason before the refusal appears, that recovery's self-heal steps are not held back by the refusal.
 
 The gate is one-sided on purpose — the addon is never changed — so a newer server can protect itself against an addon it cannot drive. What it cannot catch is two addon builds that share a version number but behave differently.
 

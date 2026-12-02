@@ -130,10 +130,15 @@ residue 段逐个检查 reaper 跟踪的端口（6550–6609）。端口在监�
 | `spawn_failed` 连续、streak 耗尽 | 转入 FAILED_CLEAN + backoff（封顶 60s） | 读 `last_error`；手工清场按 §3.4。注：`spawn_failed` 是返回调用方的诊断态（含 bucket/spawnAttempts 等字段，retryable），非落盘状态；盘上序列为拉起中 → FAILED_CLEAN |
 | WARM 但心跳停滞 >10min 且 proxy 已死 | heartbeatFresh 判 stale | reaper（dry-run 预览后正式）或按 §3.2 手工回收 |
 | reaper 非零退出，stderr 是审计目录或审计文件的写入错误 | residue 段有 kill / would-kill 待记录，但审计写不出来（写不出来就不杀，§6.1） | 恢复 `$GODOT_MCP_HOME` 可写后重跑；被搁置的候选由下一次清扫重新判定 |
-| 工具调用返回 `editor warmup timed out …; please retry`，重试仍如此 | proxy 日志（`$GODOT_MCP_HOME/godot-editor/<rid>.proxy.log`）有 `Addon version gate failed — refusing readiness`：握手门禁拒绝。addon 自报的主版本不在 `SUPPORTED_ADDON_MAJOR_VERSIONS`（`server/src/connection/addon-version.ts`），或版本缺失、不可解析。server 因此不进入就绪，不报 `Connected to Godot`，proxy 要等 warmup 窗口（默认 30 秒，启动时端口未在监听则为 300 秒）走完，才以超时应答被扣住的调用——工具返回里看不到门禁文案 | 看日志里的 `reason` 与 `addonVersion`。`unsupported_major`：addon 与 server 的主版本不配，把一边对到受支持的组合（addon 随宿主的 pin 走，server 随放行走）；`missing` / `unparseable`：addon 没报出可判定的版本，查 addon 是否物化完整。对齐后下一次重试自动就绪；重启编辑器解决不了版本不配 |
+| 工具调用立刻返回 `addon version gate refused: addon <版本> is not supported by server <版本> (build <sha>) — supported addon major versions: …`，`data.state` 为 `addon_gate_refused`；拒绝持续期间每次调用都这样 | 握手门禁拒绝：addon 自报的主版本不在 `SUPPORTED_ADDON_MAJOR_VERSIONS`（`server/src/connection/addon-version.ts`），或版本缺失、不可解析。proxy 从 server 的两条日志行（`Addon version gate failed — refusing readiness` 与 `Addon incompatible — refusing readiness`，落在 `$GODOT_MCP_HOME/godot-editor/<rid>.proxy.log`）认出拒绝：不等 warmup 窗口，不进入 RECOVERING，不重拉 CLI，也不启停编辑器——重启改变不了版本判定 | 看错误里的 `data.reason` 与 `data.addonVersion`。`unsupported_major`：addon 与 server 的主版本不配，把一边对到受支持的组合（addon 随宿主的 pin 走，server 随放行走）；`missing` / `unparseable`：addon 没报出可判定的版本，查 addon 是否物化完整。对齐后不用重启：CLI 按既有退避梯子重连（封顶 30 秒），连上后的下一次调用正常转发。重启编辑器解决不了版本不配 |
 | 日志里的 `serverBuildSha` 不等于运行中那份检出的 HEAD | `server/dist` 是旧提交构建的：launcher 只在 `dist/cli.js` 不可执行时才构建，源码前进不触发重建 | 重建 `server/dist`（命令同 launcher 的构建回退：`cd server && npm ci --no-audit --no-fund && npm run build && chmod +x dist/cli.js`），再核对 `dist/build-info.json` 的 `sha` 等于 `git rev-parse HEAD`。规范检出上的重建属于放行操作，按 `docs/release-runbook.md` 执行 |
 | editor_pid 探测返回「未知」 | PowerShell 不可达（如 appendWindowsPath off） | 判活为 null ≠ 死——链路不会因此误杀活编辑器；检查 `GODOT_MCP_HOME` 与 pwsh 解析（resident journal `pwsh=` 行） |
 | 盘上出现不认识的 `state` 值 | 读降级（§1） | 惰性无害，见 §8 操作者契约——不要慌、不要误删 |
+
+门禁拒绝那一行有两个已知限制，都不影响调用方拿到具名错误：
+
+- proxy 若先因别的原因进入 RECOVERING、随后才出现门禁拒绝，恢复期原有的自愈动作（重拉 CLI、停启或冷重启编辑器）不受门禁守卫，暂不修。
+- 错误里的 `data.hint` 仍是通用文案 `npx @tadki/godot-mcp --install-addon <project-path>`，它指向的 npm 包尚未发布；本部署按上面那一行处置。
 
 ## 8. 非目标 / 已否决设计
 
