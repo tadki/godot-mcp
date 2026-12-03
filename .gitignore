@@ -62,3 +62,8 @@ __pycache__/
 .stryker-tmp/
 reports/
 reports/mutation/
+
+# grepai runtime products: the index, locks, stats and watch state stay out of
+# version control; only the project config is tracked.
+.grepai/*
+!.grepai/config.yaml
