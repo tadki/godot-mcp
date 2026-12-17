@@ -8,6 +8,8 @@ on:
 
 jobs:
   build-and-test:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,6 +42,8 @@ jobs:
   # loops and inline-annotated under-test sleeps exempt) with an only-down
   # ratchet baseline in launch/tests/lint/bash-sleep-baseline.txt.
   lint:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -57,6 +61,8 @@ jobs:
   # Measured ~50s locally / well under the 15m budget; escalation path if CI
   # drifts over budget: whitelist matrix → tighter concurrency → incremental.
   mutation-gate:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -87,6 +93,8 @@ jobs:
   # workflow files, incl. launch-special.yml's drift-watch) so the class
   # cannot land again.
   workflow-run-syntax-gate:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -104,6 +112,8 @@ jobs:
   # Fail-closed on empty/wrong scan surface, missing allowlist paths, or a
   # detector that cannot see a known positive (see the script header).
   fork-identity-gate:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

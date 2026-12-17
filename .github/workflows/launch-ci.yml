@@ -31,6 +31,8 @@ permissions:
 
 jobs:
   shell-harnesses:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -81,6 +83,8 @@ jobs:
         working-directory: launch
 
   node-units:
+  # CI 省量（SEE-1736 §SPEC-030）：draft PR 不跑检查，转 ready 后及后续推送恢复。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     # SEE-1342 §SPEC-101: bumped 5→8 — the D1 build gate in
     # launch/vitest.config.ts builds server/dist before any tier run; the
